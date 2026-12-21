@@ -1,0 +1,169 @@
+name: Consumer compatibility
+
+# Runs the PHP tests and PHPStan of plugin-elementary and theme-elementary against the release pull
+# request, so a release that breaks either skeleton is caught before it is tagged.
+#
+# Each consumer is checked out at `main` and gets this checkout through a Composer path repository,
+# at the version the release pull request is about to tag. The PHP x WordPress matrix mirrors each
+# consumer's own Test and Measure workflow: update it here when theirs changes.
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+  workflow_dispatch:
+    inputs:
+      consumer-ref:
+        description: Branch, tag or commit of plugin-elementary and theme-elementary to test against.
+        required: false
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  PRIMITIVES_PATH: .wp-primitives-under-test
+
+jobs:
+  test-php:
+    name: '${{ matrix.consumer }} / PHP ${{ matrix.php }} / WP ${{ matrix.wp }}'
+    # release-please opens the release pull request from `release-please--branches--main`.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release-please--')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        consumer: ['plugin-elementary', 'theme-elementary']
+        php: ['8.2', '8.3', '8.4']
+        wp: ['6.5', '6.6', '6.7', '6.8', '6.9', '7.0', '7.1']
+        exclude:
+          # plugin-elementary tests WordPress 6.7 to 7.1.
+          - { consumer: 'plugin-elementary', wp: '6.5' }
+          - { consumer: 'plugin-elementary', wp: '6.6' }
+          # theme-elementary tests WordPress 6.5 to 7.0.
+          - { consumer: 'theme-elementary', wp: '7.1' }
+          # WordPress added PHP 8.4 support in 6.7.
+          - { php: '8.4', wp: '6.5' }
+          - { php: '8.4', wp: '6.6' }
+    env:
+      WP_ENV_PHP_VERSION: ${{ matrix.php }}
+      WP_ENV_CORE: WordPress/WordPress#${{ matrix.wp }}
+    defaults:
+      run:
+        # The consumer's directory name is its plugin or theme slug inside wp-env, as in its own CI.
+        working-directory: ${{ matrix.consumer }}
+    steps:
+      - name: Checkout ${{ matrix.consumer }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rtCamp/${{ matrix.consumer }}
+          ref: ${{ inputs.consumer-ref || 'main' }}
+          path: ${{ matrix.consumer }}
+          persist-credentials: false
+
+      # Inside the consumer, so the path repository also resolves in the wp-env container.
+      - name: Checkout wp-primitives
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ${{ matrix.consumer }}/${{ env.PRIMITIVES_PATH }}
+          persist-credentials: false
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@accd6127cb78bee3e8082180cb391013d204ef9f # 2.37.0
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: composer
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ matrix.consumer }}/.nvmrc
+          cache: npm
+          cache-dependency-path: ${{ matrix.consumer }}/package-lock.json
+
+      - name: Install Composer dependencies
+        run: composer install --prefer-dist --no-scripts --no-interaction --no-progress
+
+      - name: Use this wp-primitives
+        run: bash "$PRIMITIVES_PATH/.github/scripts/require-local-primitives.sh" "$PRIMITIVES_PATH"
+
+      - name: Install Node dependencies
+        run: npm ci
+        env:
+          CI: true
+
+      # The consumer's pretest:php script starts its wp-env test environment first.
+      - name: Run PHPUnit
+        run: npm run test:php
+
+  phpstan:
+    name: '${{ matrix.consumer }} / PHPStan'
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release-please--')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        consumer: ['plugin-elementary', 'theme-elementary']
+    defaults:
+      run:
+        working-directory: ${{ matrix.consumer }}
+    steps:
+      - name: Checkout ${{ matrix.consumer }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rtCamp/${{ matrix.consumer }}
+          ref: ${{ inputs.consumer-ref || 'main' }}
+          path: ${{ matrix.consumer }}
+          persist-credentials: false
+
+      - name: Checkout wp-primitives
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ${{ matrix.consumer }}/${{ env.PRIMITIVES_PATH }}
+          persist-credentials: false
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@accd6127cb78bee3e8082180cb391013d204ef9f # 2.37.0
+        with:
+          php-version: '8.2'
+          coverage: none
+          tools: composer
+
+      - name: Install Composer dependencies
+        run: composer install --prefer-dist --no-scripts --no-interaction --no-progress
+
+      - name: Use this wp-primitives
+        run: bash "$PRIMITIVES_PATH/.github/scripts/require-local-primitives.sh" "$PRIMITIVES_PATH"
+
+      - name: Run PHPStan
+        run: composer phpstan
+
+  # One check to mark as required: it fails when any consumer job failed or was cancelled.
+  result:
+    name: Consumer compatibility result
+    if: always() && (github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'release-please--'))
+    needs: [test-php, phpstan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check consumer jobs
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ]; then
+              echo "::error::A consumer compatibility job did not pass."
+              exit 1
+            fi
+          done
