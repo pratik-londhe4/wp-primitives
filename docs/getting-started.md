@@ -5,15 +5,12 @@ sidebar_label: Getting started
 
 # Getting started
 
-This guide shows the smallest complete integration: install the package, boot it from a plugin or theme, group services in a module, and retrieve a deliberately shared service.
-
 ## Requirements
 
 - PHP 8.2 or newer
 - WordPress 6.5 or newer
 - Composer
-
-The package has no Composer runtime dependencies beyond PHP. It is nevertheless a WordPress library: its registration classes and most utilities call WordPress APIs. `Encryptor` additionally requires the OpenSSL PHP extension when used.
+- The OpenSSL PHP extension, only if you use `Encryptor`
 
 ## Install
 
@@ -21,7 +18,7 @@ The package has no Composer runtime dependencies beyond PHP. It is nevertheless 
 composer require rtcamp/wp-primitives:^2.0
 ```
 
-The package is published on [Packagist](https://packagist.org/packages/rtcamp/wp-primitives), so `composer require` is all a consumer needs. To install from GitHub instead (a development branch, a fork, or a project that does not use Packagist), add the repository to the consuming project's `composer.json` first:
+The package is on [Packagist](https://packagist.org/packages/rtcamp/wp-primitives). To install from GitHub instead, for a branch or a fork, add the repository to the consuming project's `composer.json` first:
 
 ```json
 {
@@ -34,13 +31,13 @@ The package is published on [Packagist](https://packagist.org/packages/rtcamp/wp
 }
 ```
 
-Pin with a caret constraint. `inc/Contracts/` is the public API and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html), so `^2.0` accepts additive releases and refuses the next major. Read [upgrading.md](upgrading.md) before moving across a major.
+`^2.0` accepts minor and patch releases and refuses 3.0. Read [upgrading.md](upgrading.md) before moving to a new major.
 
-Composer exposes framework classes through the `rtCamp\WPPrimitives\` namespace. The consuming plugin or theme remains responsible for requiring its own Composer autoload file and starting its entry class.
+Classes live in the `rtCamp\WPPrimitives\` namespace. The plugin or theme requires its own `vendor/autoload.php` and starts its own entry class.
 
-## 1. Create a service
+## 1. Write a service
 
-Use the narrowest contract that describes the service. Most hook-driven classes only need `Registrable`:
+Most classes that add hooks only need `Registrable`:
 
 ```php
 <?php
@@ -51,21 +48,21 @@ namespace Acme\Example;
 use rtCamp\WPPrimitives\Contracts\Interfaces\Registrable;
 
 final class ContentFilters implements Registrable {
- public function register_hooks(): void {
-  add_filter( 'the_content', [ $this, 'append_notice' ] );
- }
+    public function register_hooks(): void {
+        add_filter( 'the_content', [ $this, 'append_notice' ] );
+    }
 
- public function append_notice( string $content ): string {
-  return $content . '<p>' . esc_html__( 'Example is active.', 'acme-example' ) . '</p>';
- }
+    public function append_notice( string $content ): string {
+        return $content . '<p>' . esc_html__( 'Example is active.', 'acme-example' ) . '</p>';
+    }
 }
 ```
 
-For post types, taxonomies, blocks, shortcodes, REST controllers, settings pages, admin pages, and user roles, extend the matching `Abstract*` class instead of repeating its registration plumbing. See [abstracts.md](abstracts.md).
+For post types, taxonomies, blocks, shortcodes, REST controllers, settings pages, admin pages and user roles, extend the matching [`Abstract*` class](abstracts.md) instead.
 
 ## 2. Group services in a module
 
-An `AbstractModule` is a loader for a related set of classes. Every listed class must be constructible without required constructor arguments.
+`AbstractModule` loads a list of classes. Each class must be constructible with no arguments.
 
 ```php
 <?php
@@ -76,19 +73,17 @@ namespace Acme\Example;
 use rtCamp\WPPrimitives\Contracts\Abstracts\AbstractModule;
 
 final class ContentModule extends AbstractModule {
- protected function get_classes(): array {
-  return [
-   ContentFilters::class,
-  ];
- }
+    protected function get_classes(): array {
+        return [
+            ContentFilters::class,
+        ];
+    }
 }
 ```
 
-## 3. Bootstrap the loader
+## 3. Bootstrap
 
-The framework deliberately does not ship a `Main` class. A plugin or theme owns its entry point and decides when the first load begins.
-
-### Plugin entry point
+The package has no `Main` class; the plugin or theme writes its own.
 
 ```php
 <?php
@@ -106,64 +101,49 @@ use rtCamp\WPPrimitives\Contracts\Traits\Singleton;
 require_once __DIR__ . '/vendor/autoload.php';
 
 final class Main {
- use Loader;
- use Singleton;
+    use Loader;
+    use Singleton;
 
- protected function __construct() {
-  // Publish before loading: constructors reached during load may call Main::get_instance().
-  static::$instance = $this;
+    protected function __construct() {
+        // Set the instance before loading: classes created during load may call Main::get_instance().
+        self::$instance = $this;
 
-  $this->load( [ ContentModule::class ] );
- }
+        $this->load( [ ContentModule::class ] );
+    }
 }
 
 Main::get_instance();
 ```
 
-### Theme entry point
+A theme does the same from `functions.php`. The constructor loads the modules right away, and each service attaches its callbacks in `register_hooks()`, so work that needs a later hook belongs in those callbacks.
 
-The same `Main` shape works in a theme. Require the theme's Composer autoloader from `functions.php`, make the `Main` class available, and call `Main::get_instance()` there. As in the plugin example, the constructor loads the modules immediately. Services register their callbacks in `register_hooks()`; work that depends on a later WordPress lifecycle event belongs in those callbacks.
+`Main` is `final`, so it assigns `self::$instance`; PHPCS rejects `static::` in a final class. Don't call `get_instance()` on a subclass of a singleton: a class and its subclasses share one stored instance. See [contracts.md](contracts.md#singleton).
 
-The early `static::$instance = $this` assignment is important when construction can re-enter `get_instance()`. A class using `Singleton` and its subclasses also share one storage slot; do not call `get_instance()` on a subclass of a singleton. See [contracts.md](contracts.md#singleton).
+## Share a service
 
-## Sharing a service intentionally
-
-Classes are not retained by default. Add the `Shareable` marker only when another class must retrieve the exact instance that was loaded:
+The loader keeps no reference to a class unless it implements `Shareable`. Add it only when another class needs the exact instance that was loaded:
 
 ```php
 use rtCamp\WPPrimitives\Contracts\Interfaces\Shareable;
 use rtCamp\WPPrimitives\Utils\Cache;
 
 final class PluginCache extends Cache implements Shareable {
- public function __construct() {
-  parent::__construct( 'acme-example' );
- }
+    public function __construct() {
+        parent::__construct( 'acme-example' );
+    }
 }
 
 final class InfrastructureModule extends AbstractModule {
- protected function get_classes(): array {
-  return [ PluginCache::class ];
- }
+    protected function get_classes(): array {
+        return [ PluginCache::class ];
+    }
 
- public function cache(): PluginCache {
-  return $this->get_shared( PluginCache::class );
- }
+    public function cache(): PluginCache {
+        return $this->get_shared( PluginCache::class );
+    }
 }
 ```
 
-`get_shared()` belongs to the loader that loaded the class. In this example the cache is retrieved from `InfrastructureModule`, not from `Main`. If an outer loader must retrieve the module itself, the module must also implement `Shareable`.
+`get_shared()` only works on the loader that loaded the class, here `InfrastructureModule`, not `Main`. For `Main` to fetch the module itself, the module must also implement `Shareable`. Where you can pass an object through a constructor, do that instead.
 
-Prefer constructor injection when objects can be assembled directly. `Shareable` is for loader-created objects that genuinely need later retrieval; it should not be the default for every service.
-
-## What happens during load
-
-For each unique class name, the loader:
-
-1. constructs one instance;
-2. calls `can_register()` for a `ConditionallyRegistrable`;
-3. calls `register_hooks()` when registration is allowed;
-4. stores the instance when it is `Shareable`.
-
-Duplicate class names in one list are ignored. Each call to `load()` creates a fresh container, so a later call on the same loader replaces the previously shared set. Prefer one load per loader with the complete class list.
-
-Continue with [architecture.md](architecture.md) for the lifecycle model and [abstracts.md](abstracts.md) for implementation recipes. When something doesn't register, start at [troubleshooting.md](troubleshooting.md).
+Next: [architecture.md](architecture.md) for what `load()` does, and [troubleshooting.md](troubleshooting.md) when something doesn't register.

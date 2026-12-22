@@ -5,11 +5,11 @@ sidebar_label: Maintainer guide
 
 # Maintainer guide
 
-This guide covers work on `rtcamp/wp-primitives` itself. For consuming the library, start with [getting-started.md](getting-started.md).
+This page is for work on `rtcamp/wp-primitives` itself. To use the library in a plugin or theme, see [Getting started](getting-started.md).
 
-## Local environment
+## Setup and checks
 
-You need PHP 8.2+, Composer, Node.js, Docker, and a Docker-compatible runtime.
+You need PHP 8.2+, Composer, Node.js and Docker.
 
 ```bash
 composer install
@@ -17,146 +17,81 @@ npm ci
 npm run wp-env start
 ```
 
-Composer installs host-side lint and static-analysis tools. `wp-env` provides the real WordPress test environment; tests do not mock WordPress functions.
-
-## Run the checks
-
 Run these before opening a pull request:
 
 ```bash
-composer lint
-composer analyse
+composer lint        # PHPCS, rtCampWP ruleset
+composer analyse     # PHPStan
 npm run lint:js
 npm run format:check
-npm run test:php
+npm run test:php     # PHPUnit in the wp-env cli container
 ```
 
-`npm run test:php` runs PHPUnit inside the wp-env `cli` container. Its `pretest:php` hook installs Composer dependencies in that container first.
+`composer lint:fix` and `npm run format` fix most lint and formatting errors. `npm run wp-env stop` stops the environment.
 
-`composer test` invokes PHPUnit directly on the host. Use it only when the host has a WordPress test suite and database configured through one of the paths supported by `tests/phpunit/bootstrap.php`, such as `WP_TESTS_DIR`. Merely starting wp-env does not configure the host command.
+`npm run test:php` installs Composer dependencies in the container first (`pretest:php`). `composer test` runs PHPUnit on the host and only works when `tests/phpunit/bootstrap.php` can find a WordPress test suite, for example through `WP_TESTS_DIR`. Starting wp-env doesn't set that up.
 
-Coverage can be collected in wp-env with:
+For coverage, start wp-env with `npm run wp-env start -- --xdebug=coverage` and run `npm run test:php`. Coverage, caches and the wp-env `debug.log` are written to `tests/_output/`, which git ignores.
 
-```bash
-npm run wp-env start -- --xdebug=coverage
-npm run test:php
-```
+CI (`.github/workflows/test-measure.yml`) runs the same lint and format checks, and PHPUnit on PHP 8.2 to 8.4 against WordPress 6.5 to 7.1.
 
-Generated output lands in the git-ignored `tests/_output/`: the coverage report (`html/` and `php-coverage.xml`), the PHPUnit result cache, the PHPCS cache, the PHPStan cache, and the wp-env `debug.log`.
+## Tests
 
-Stop the environment when it is no longer needed:
-
-```bash
-npm run wp-env stop
-```
-
-## Test conventions
-
-- Follow TDD: add a failing test, then implement the behavior.
-- Mirror `inc/` under `tests/phpunit/Integration/` for new classes and traits. Test files must end in `Test.php`.
-- Extend `rtCamp\WPPrimitives\Tests\TestCase` (a `WP_UnitTestCase`).
-- Exercise actual WordPress registrations and registries rather than mocking WordPress functions.
-- Add reusable test-only classes under `tests/phpunit/Tests/Fixtures/`.
-- Keep tests order-independent; PHPUnit runs them in random order.
-
-CI runs PHPCS, PHPStan, ESLint, a Prettier formatting check, and a PHP × WordPress integration-test matrix. The local commands above are the closest single-environment equivalent.
+- Write the failing test first.
+- A test for a class under `inc/` goes at the mirrored path under `tests/phpunit/Integration/` and ends in `Test.php`. Shared test classes go in `tests/phpunit/Fixtures/`.
+- Extend `rtCamp\WPPrimitives\Tests\TestCase` and test against real WordPress registrations. Don't mock WordPress functions.
+- PHPUnit runs tests in random order, so a test can't depend on another test's state.
+- `tests/phpstan/` holds `assertType()` checks that PHPStan analyses. Nothing executes them.
 
 ## Changing the library
 
-Before editing, identify which surface is affected:
+`inc/Contracts/` is the public API. A changed public or protected signature there, or a new abstract or interface method, breaks every subclass in consuming code. Such a change needs:
 
-- `inc/Contracts/` contains interfaces, abstracts, and traits consumed by plugins and themes. Signature changes here are breaking.
-- `inc/` contains the container and concrete asset/render loaders.
-- `inc/Utils/` contains reusable services and utilities.
-- `ai/primitives-php.instructions.md` is shipped to consumers as their canonical framework and WordPress review guidance.
-- `bin/sync-ai-instructions.js` refreshes and projects those instructions in consuming repositories.
+- a `feat!:` pull request title and an entry in [upgrading.md](upgrading.md);
+- updates to every affected example in `docs/` and to `ai/primitives-php.instructions.md`, which ships to consumers.
 
-For every behavior change:
+Other rules:
 
-1. add or update the matching test;
-2. implement the smallest compatible change;
-3. update the relevant consumer or maintainer documentation;
-4. give the pull request a Conventional Commit title that reads as the changelog entry (see [Releasing](#releasing) for which type to use);
-5. run lint, analysis, and integration tests.
+- `composer.json` `require` holds only `php`. Tooling goes in `require-dev`.
+- New classes use the `rtCamp\WPPrimitives\` namespace, which maps to `inc/`.
+- A new `Abstract*` class implements `Registrable` and declares abstract methods only for values the subclass has to supply. Use `Loader` and `Container` for registration and shared instances; don't add another mechanism.
+- A new top-level class gets a section in the matching `docs/` page and a line in [index.md](index.md).
 
-For a change under `inc/Contracts/`, also:
+PHPCS covers strict types, docblocks, naming and `self::` versus `static::`. `AGENTS.md` lists the few conventions it doesn't check.
 
-- call out the compatibility impact in the pull request;
-- update `ai/primitives-php.instructions.md` when consumer guidance or the documented contract changes;
-- check every abstract subclass signature and every documented example affected by the change.
+## Documentation
 
-Do not add a package to `composer.json` `require`; production dependencies are limited to PHP. Development-only tooling belongs in `require-dev`.
+The site at <https://opensource.rtcamp.com/wp-primitives/> is built from `docs/` by `.github/workflows/documentation.yml`. It builds on pull requests and pushes to `main` that change `docs/**` or the workflow file, and can be run by hand from the Actions tab.
 
-## Adding a class, interface, or trait
-
-- Use PSR-4 paths: `rtCamp\WPPrimitives\` maps to `inc/`.
-- Add `declare( strict_types = 1 );`.
-- Fully type parameters and return values.
-- Add `@package` and `@since` documentation.
-- Use `snake_case` methods and `PascalCase` classes.
-- Use `static::`, not `self::`, where late static binding is intended.
-- Add a matching test in the mirrored `tests/phpunit/Integration/` path.
-- Add the new API to the appropriate page under `docs/` and to the README/index inventory when it is a new top-level capability.
-
-New `Abstract*` classes should implement `Registrable` and expose abstract methods only for the values consumers must supply. Reuse `Loader` and `Container` instead of introducing another registration or service-location mechanism.
-
-## Documentation sources
-
-Documentation workflow pushes are filtered to `docs/**` and the documentation workflow file. Empty commits do not trigger a push build; change a matching file or use the workflow's manual trigger to verify deployment.
-
-The documentation has two audiences:
-
-- **Implementors:** `README.md` and `docs/{getting-started,architecture,contracts,abstracts,loaders,utilities}.md`.
-- **Maintainers and contributors:** `.github/CONTRIBUTING.md`, this guide, `AGENTS.md`, and `.github/instructions/`.
-
-When implementation changes, search all of these locations for the affected class or method. Source docblocks are detailed implementation references, but they do not replace the task-oriented examples and behavior notes under `docs/`.
-
-The AI review distribution flow is documented separately in [ai-review-system.md](ai-review-system.md). When changing its canonical rules, keep the approximately 4,000-character Copilot instruction limit in mind.
-
-## Pull requests
-
-Use the repository pull-request template. A change is ready for review when:
-
-- lint, analysis, and integration tests pass;
-- new or changed behavior has test coverage;
-- compatibility implications are stated;
-- user-facing documentation is current;
-- the pull request title is a Conventional Commit with the right type.
+When a class or method changes, search `README.md`, `docs/`, `.github/CONTRIBUTING.md`, `AGENTS.md` and `ai/primitives-php.instructions.md` for it. [ai-review-system.md](ai-review-system.md) explains how the shipped instructions reach consumers.
 
 ## Releasing
 
-The package is published on Packagist as `rtcamp/wp-primitives`, which reads versions straight from git tags through the repository's Packagist webhook. Releases are cut by [release-please](https://github.com/googleapis/release-please) (`.github/workflows/release.yml`):
+Packagist publishes `rtcamp/wp-primitives` from git tags through the repository webhook. [release-please](https://github.com/googleapis/release-please) (`.github/workflows/release.yml`) cuts the tags.
 
-1. Pull requests are squash-merged, so each PR title becomes one commit on `main`. release-please reads those subjects and keeps a release pull request open that bumps `.release-please-manifest.json` and adds the next `CHANGELOG.md` section.
-2. The PR title's type decides the version, so pick it from the change, not the files touched:
+Pull requests are squash-merged, so each title becomes one commit on `main`. release-please reads those titles and keeps a release pull request open that bumps `.release-please-manifest.json` and adds the next `CHANGELOG.md` section. The title's type sets the version bump:
 
-   | Change                                                                                                                      | Title                                                      |
-   | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-   | Anything breaking in `inc/Contracts/` or in documented behaviour, including a new abstract method or a new interface method | `feat!:`, major                                            |
-   | New API: a new class, an optional method with a default body, a new hook                                                    | `feat:`, minor                                             |
-   | Fixes that keep the contract                                                                                                | `fix:`, patch                                              |
-   | Docs, tests, CI, refactors with no behaviour change                                                                         | `docs:`, `test:`, `ci:`, `refactor:`, `chore:`, no release |
+| Change                                                                                           | Title                                                      |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
+| A break in `inc/Contracts/` or documented behavior, including a new abstract or interface method | `feat!:`, major                                            |
+| New API: a class, an optional method with a default body, a hook                                 | `feat:`, minor                                             |
+| A fix that keeps the contract                                                                    | `fix:`, patch                                              |
+| Docs, tests, CI, refactors with no behavior change                                               | `docs:`, `test:`, `ci:`, `refactor:`, `chore:`, no release |
 
-   A `feat!:` also needs its entry in [upgrading.md](upgrading.md) in the same pull request.
+Put the `!` in the title. The squash commit body comes from the branch's commits, so a `BREAKING CHANGE:` footer in the PR description never reaches `main`.
 
-   The `!` has to be in the title. The squash commit's body is built from the branch's commit messages, so a `BREAKING CHANGE:` footer written in the PR description never reaches `main`.
+To release, review the release pull request and squash-merge it. release-please tags `vX.Y.Z` on the merge commit and publishes a GitHub release with the changelog section as notes. Then check that `composer show rtcamp/wp-primitives --all` lists the new version; if it doesn't after a few minutes, look at the webhook deliveries under Settings > Webhooks.
 
-3. When you want to release, review the release pull request, then squash-merge it. release-please tags `vX.Y.Z` on the merge commit and publishes the GitHub release with that section as the notes.
+Don't edit the release pull request or its branch, because release-please rebuilds both on every run. To reword an entry, edit the description of the merged pull request it came from and add:
 
-   Don't edit the release pull request or its branch: release-please rebuilds both on every run, so the edit is lost. To reword an entry, edit the description of the merged pull request it came from and add:
+```text
+BEGIN_COMMIT_OVERRIDE
+fix: the wording you want
+END_COMMIT_OVERRIDE
+```
 
-   ```text
-   BEGIN_COMMIT_OVERRIDE
-   fix: the wording you want
-   END_COMMIT_OVERRIDE
-   ```
+The next release-please run, on any push to `main` or a manual re-run, picks it up.
 
-   The next release-please run (any push to `main`, or re-running the workflow) rebuilds the release pull request from it.
+The release pull request is opened with `GITHUB_TOKEN`, so no workflows run on it. It only changes `CHANGELOG.md` and the manifest, and every commit it lists was already checked, so it can be merged without checks.
 
-4. Confirm Packagist picked the tag up: `composer show rtcamp/wp-primitives --all` lists the new version within a minute or two. If it does not, check the webhook delivery under the repository's Settings > Webhooks.
-
-The release pull request is opened with `GITHUB_TOKEN`, so GitHub starts no workflow runs on it. It only changes `CHANGELOG.md` and the manifest, and the checks ran on every commit it lists, so it is safe to merge without them. Switching the workflow to a GitHub App token would give it its own runs.
-
-Never push a `v*` tag or edit `.release-please-manifest.json` by hand.
-
-Never move, delete or re-push a published tag: consumers and Packagist have already resolved it. Fix forward with a patch release instead.
+Never push a `v*` tag or edit `.release-please-manifest.json` by hand, and never move or delete a published tag. Fix forward with a patch release.

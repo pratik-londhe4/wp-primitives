@@ -3,111 +3,83 @@ sidebar_position: 6
 sidebar_label: Loaders
 ---
 
-# Loaders — assets, components & templates
+# Loaders
 
-Three concrete classes handle the "files on disk → output in the page" side of a skeleton:
+- `AssetLoader` registers scripts, styles, script modules and block manifests, reading build metadata from `*.asset.php` files.
+- `ComponentLoader` renders PHP component partials and enqueues their CSS and JS.
+- `TemplateLoader` renders template parts that a theme can override.
 
-- **`AssetLoader`** — register/enqueue scripts, styles, script modules, and block manifests, reading build metadata from `*.asset.php` files.
-- **`ComponentLoader`** — resolve and render self-contained PHP component partials, auto-enqueuing their CSS/JS.
-- **`TemplateLoader`** — resolve and render WordPress template parts with theme overrides.
+These are concrete classes, and none is `Registrable`. A consumer usually extends one, marks the subclass `Shareable` and fetches it with `get_shared()`, so a request uses one instance.
 
-`ComponentLoader` and `TemplateLoader` share one idea worth learning once: the **theme-override hierarchy**. Read that section first; it explains a behaviour both of them depend on.
+## Theme overrides
 
-Unlike the contracts, these are **concrete classes you extend or instantiate**. None of them is `Registrable` on its own — a consumer typically wraps one in a `Shareable` subclass and fetches it via `get_shared()`, so the same instance is reused across the request.
+`ComponentLoader` and `TemplateLoader` look for a file in the child theme, then the parent theme, then the package that owns the loader. They skip the layers the package itself lives in:
 
----
+| The package is   | Layers searched, first match wins |
+| ---------------- | --------------------------------- |
+| a plugin         | child theme, parent theme, plugin |
+| the parent theme | child theme, parent theme         |
+| the child theme  | child theme                       |
 
-## The theme-override hierarchy
-
-WordPress lets a child theme override a parent theme override a plugin. Both `ComponentLoader` and `TemplateLoader` reproduce that precedence, but with one refinement: **they only add the layers that sit _above_ the package that owns the loader.** A file is resolved by walking, most-specific first:
-
-```
-child theme   →   parent theme   →   the package itself
-```
-
-…but layers the package already lives in are skipped, because they can't "override" the package — they _are_ it:
-
-| The owning package is…           | Layers searched           |
-| -------------------------------- | ------------------------- |
-| a **plugin** (outside any theme) | child? → parent → package |
-| the **parent theme**             | child? → self             |
-| the **child theme**              | self only                 |
-
-(`child?` appears only when a distinct child theme is actually active.)
-
-This keeps the search list minimal and correct without the consumer configuring anything: a plugin gets all three layers; a theme's own loader collapses the redundant layer automatically. `ComponentLoader` figures this out by comparing its base directory against `get_stylesheet_directory()` / `get_template_directory()`; `TemplateLoader` does the same with `str_starts_with()` on its template directory. `ComponentLoader` memoises the resolved loader hierarchy for the request; `TemplateLoader` recomputes its search paths each call but memoises each located template path.
-
----
+The child theme layer only exists when a child theme is active. `ComponentLoader` decides by comparing its base directory with `get_stylesheet_directory()` and `get_template_directory()`; `TemplateLoader` checks whether its template directory starts with either.
 
 ## AssetLoader
 
-[`inc/AssetLoader.php`](../inc/AssetLoader.php) — a concrete, injectable loader for built front-end assets. It's a plain class (not a trait) specifically so it has an **instance identity**: a consumer either extends it or holds one and passes it around. It's the building block the other two loaders resolve assets through.
-
-### Construction
+[`inc/AssetLoader.php`](../inc/AssetLoader.php)
 
 ```php
 new AssetLoader( $base_dir, $base_url, $assets_dir );
 ```
 
-- `$base_dir` — filesystem root of the package (plugin/theme), trailing-slashed internally.
-- `$base_url` — matching URL root.
-- `$assets_dir` — built-assets directory **relative** to the base (no surrounding slashes), e.g. `build`.
+- `$base_dir`: filesystem root of the plugin or theme.
+- `$base_url`: the matching URL.
+- `$assets_dir`: the build directory relative to `$base_dir`, without surrounding slashes, such as `build`.
 
-An asset is then addressed by a path **relative to `$assets_dir`, without the extension** — e.g. `register_script( 'my-app', 'app' )` looks for `<base_dir>/<assets_dir>/app.js`.
+Assets are named by their path under `$assets_dir` without the extension: `register_script( 'my-app', 'app' )` looks for `<base_dir>/<assets_dir>/app.js`. Subdirectories are allowed, `..` is not, and an extension can't start with a dot or contain a slash.
 
-`get_base_dir()` returns the normalized, trailing-slashed package directory and `get_assets_dir()` returns the relative assets directory. These are useful when a subclass needs to resolve another build artifact. `handle( $name )` prefixes a short handle with `static::HANDLE_PREFIX`; override that constant in a consumer subclass to namespace all handles consistently.
+`get_base_dir()` returns the trailing-slashed base directory and `get_assets_dir()` the assets directory. `handle( $name )` prefixes `$name` with `static::HANDLE_PREFIX` (`wp-primitives-`); override the constant in a subclass to use your own prefix.
 
-### Registration methods
+| Method                                                                              | Registers                                                                                                                                             | Returns                                                                                       |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `register_script( $handle, $filename, $deps = [], $ver = null, $in_footer = true )` | a script                                                                                                                                              | `wp_register_script()`'s result, or `false` if the file is missing                            |
+| `register_style( $handle, $filename, $deps = [], $ver = null, $media = 'all' )`     | a stylesheet                                                                                                                                          | `wp_register_style()`'s result, or `false` if the file is missing                             |
+| `register_script_module( $handle, $filename, $deps = [], $ver = null )`             | a script module                                                                                                                                       | `false` if the file is missing, otherwise `true` (`wp_register_script_module()` returns void) |
+| `register_block_manifest( $block_path, $manifest_file )`                            | every block in a manifest with `wp_register_block_types_from_metadata_collection()` on WordPress 6.8+, or each block's own `block.json` on 6.5 to 6.7 | `void`                                                                                        |
+| `has_asset( $filename, $extension )`                                                | nothing                                                                                                                                               | whether the file exists under the assets directory                                            |
 
-| Method                                                                              | Registers                                                                                                                                                                     | Returns                                                                                                                                                          |
-| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `register_script( $handle, $filename, $deps = [], $ver = null, $in_footer = true )` | a script                                                                                                                                                                      | `bool` from `wp_register_script()`, or `false` if the file is missing                                                                                            |
-| `register_style( $handle, $filename, $deps = [], $ver = null, $media = 'all' )`     | a stylesheet                                                                                                                                                                  | `bool` from `wp_register_style()`, or `false` if missing                                                                                                         |
-| `register_script_module( $handle, $filename, $deps = [], $ver = null )`             | an ES module                                                                                                                                                                  | `false` if the file is missing, else `true` (core's `wp_register_script_module()` returns void, so success past the file check can't be reported more precisely) |
-| `register_block_manifest( $block_path, $manifest_file )`                            | all blocks in a manifest via `wp_register_block_types_from_metadata_collection()` (WordPress 6.8+; falls back to registering each block from its own `block.json` on 6.5–6.7) | `void`                                                                                                                                                           |
-| `has_asset( $filename, $extension )`                                                | —                                                                                                                                                                             | `bool` — does the file exist under base+assets                                                                                                                   |
+`register_block_manifest()` takes both paths relative to `$base_dir`, such as `build/blocks` and `build/blocks-manifest.php`, and calls `_doing_it_wrong()` if the manifest is missing.
 
-These **register**; they don't enqueue. Call `wp_enqueue_script()` / `wp_enqueue_style()` with the handle afterwards (the `ComponentLoader` does this for you for component assets).
+These methods only register. Enqueue the handle with `wp_enqueue_script()` or `wp_enqueue_style()`; `ComponentLoader` does this for component assets.
 
-Asset filenames may contain relative subdirectories but may not contain `..`. The extension must be a bare suffix without a leading dot or path separator. Unsafe paths are rejected before the filesystem is probed.
+For each registration:
 
-### The `*.asset.php` manifest
+1. If the asset file is missing, it calls `_doing_it_wrong()` and returns `false`.
+2. It reads dependencies and version from `app.asset.php`, which `@wordpress/scripts` writes next to `app.js`. The file is optional; if it doesn't return an array, it calls `_doing_it_wrong()` and carries on.
+3. Without a version from the manifest, it uses the asset's `filemtime()`.
 
-This is the convenience that makes `AssetLoader` worth using. The `@wordpress/scripts` build emits a sidecar `app.asset.php` next to `app.js`, returning `[ 'dependencies' => [...], 'version' => '<hash>' ]`. For each registration the loader:
-
-1. **requires the asset file to exist** — if `app.js` is missing it emits `_doing_it_wrong()` and returns `false` (nothing to register).
-2. reads the **optional** `app.asset.php` for dependencies and version. An invalid manifest is tolerated with a warning; a missing one is fine.
-3. falls back to the asset's **`filemtime()`** as the version when the manifest doesn't supply one — so cache-busting works even without a build manifest.
-
-Explicit `$deps` / `$ver` arguments always win over the manifest. Pass `$deps` empty and `$ver` null to inherit from the manifest, which is the common case.
+A non-empty `$deps` or a non-null `$ver` replaces the manifest's value.
 
 ```php
 $assets = new AssetLoader( MY_PLUGIN_PATH, MY_PLUGIN_URL, 'build' );
 add_action( 'wp_enqueue_scripts', function () use ( $assets ) {
-    $assets->register_script( 'my-app', 'app' );   // deps + version from build/app.asset.php
+    $assets->register_script( 'my-app', 'app' );   // deps and version from build/app.asset.php
     wp_enqueue_script( 'my-app' );
 } );
 ```
 
----
-
 ## ComponentLoader
 
-[`inc/ComponentLoader.php`](../inc/ComponentLoader.php) — renders **components**: a component is a self-contained, render-only package of PHP plus built CSS/JS. `render( 'Button', [ … ] )` resolves `Button/Button.php` across the hierarchy, includes it in an isolated scope, and (by default) registers + enqueues its matching stylesheet and script.
+[`inc/ComponentLoader.php`](../inc/ComponentLoader.php) renders components: a PHP file plus optional built CSS and JS. `render( 'Button', [ 'label' => 'Go' ] )` finds `Button/Button.php` across the [theme layers](#theme-overrides), includes it and, by default, registers and enqueues its stylesheet and script.
 
-### Layout it expects
+| File   | Default path                                  |
+| ------ | --------------------------------------------- |
+| PHP    | `<base_dir>/src/components/{Name}/{Name}.php` |
+| Style  | `<assets_dir>/css/components/{Name}.css`      |
+| Script | `<assets_dir>/js/components/{Name}.js`        |
 
-| Thing            | Path                                      |
-| ---------------- | ----------------------------------------- |
-| Component PHP    | `<root>/src/components/{Name}/{Name}.php` |
-| Component style  | `<assets dir>/css/components/{Name}.css`  |
-| Component script | `<assets dir>/js/components/{Name}.js`    |
+Override the `$php_dir`, `$style_dir` and `$script_dir` properties to change the directories.
 
-(`src/components`, `css/components`, `js/components` are the defaults — override the `$php_dir` / `$style_dir` / `$script_dir` properties to change them.)
-
-### Wiring it
-
-A consumer subclasses it to set its **context** (used to namespace asset handles and target the filters) and to supply an `AssetLoader`:
+A subclass sets the context, which prefixes its hooks and asset handles, and provides an `AssetLoader`:
 
 ```php
 final class Components extends ComponentLoader implements Shareable {
@@ -118,33 +90,27 @@ final class Components extends ComponentLoader implements Shareable {
 }
 ```
 
-The `AssetLoader` can be injected via the constructor _or_ supplied by overriding `get_asset_loader()` (useful when the subclass is loaded by the framework `Loader` with no constructor args and resolves a shared instance lazily). If neither is provided, the first render throws a `RuntimeException` telling you so.
-
-### Rendering
+Instead of passing the `AssetLoader` to the constructor, you can override `get_asset_loader()`, which suits a subclass the `Loader` creates without arguments. With neither, the first render throws a `RuntimeException`.
 
 ```php
 $components->render( 'Button', [ 'label' => 'Go' ] );          // echo
-$html = $components->get( 'Button', [ 'label' => 'Go' ] );     // capture to string
+$html = $components->get( 'Button', [ 'label' => 'Go' ] );     // return as a string
 ```
 
-The third `$options` argument controls behaviour per call:
+The third argument, `$options`:
 
-- `script` / `style` (default `true`) — whether to auto-enqueue that asset.
-- `allow_override` (default `true`) — when `false`, the component resolves from the package's **own** directory only, ignoring theme overrides.
+- `script`, `style` (default `true`): enqueue that asset. Override `get_enqueue_settings()` to change the defaults for every render.
+- `allow_override` (default `true`): when `false`, only the package's own directory is searched.
 
-Inside the component file, `$args`, `$name`, and the resolved `$options` are in scope — and **`$this` is not**: the file is required from a `private static` method precisely so a component can't reach back into the loader. It can forward `$options` to nested `render()` calls, which is how component composition works.
+The component file sees `$args`, `$name` and the resolved `$options`, but not `$this`: it is included from a private static method. Pass `$options` on to nested `render()` calls.
 
-### Behaviours worth knowing
+- A component name must match `^[A-Za-z0-9_-]+$` and be at most 128 characters, so it can't point outside the components directory.
+- Assets follow the same theme layers as the PHP file, so a child theme can override only `css/components/Button.css`.
+- Resolved components and theme layers are cached per instance. Call `clear_cache()` after `switch_theme()` or `switch_to_blog()` on a long-lived instance.
+- A component that can't be found triggers `_doing_it_wrong()` and renders nothing.
+- An exception thrown inside the component reaches the caller. `get()` closes its output buffer before rethrowing.
 
-- **Name validation is a security boundary.** A component name must match `^[A-Za-z0-9_-]+$` and be ≤128 chars; anything with a slash, a `..`, or other path characters is rejected outright, so a name can never escape the components directory. Treat that regex as load-bearing.
-- **Asset resolution follows the same hierarchy as the PHP.** A child theme can ship `css/components/Button.css` and override just the style while reusing the plugin's PHP.
-- **Three extension points, namespaced by context.** Each hook name is prefixed with the loader's context slug — `{context}/component_before_render` / `…_after_render` actions, the `{context}/component_should_enqueue` filter (return `false` to suppress auto-enqueue), and the `{context}/component_asset_handle` filter — so one package's handler never fires for another's (the context slug is also passed as an argument). This mirrors `TemplateLoader`'s prefixed hooks.
-- **Per-request caching.** Resolved component metadata and the asset-loader hierarchy are memoised; both depend on the active theme, so call `clear_cache()` after a `switch_theme()`/`switch_to_blog()` in a long-lived (Shareable) loader. `TemplateLoader` folds the resolved paths into its lookup key automatically.
-- A missing component emits `_doing_it_wrong()` and renders nothing rather than throwing a fatal error.
-
-### Component hooks
-
-With a context of `my-plugin`, the hooks use the following names and arguments:
+With the context `my-plugin`:
 
 | Hook                                 | Type   | Arguments                                |
 | ------------------------------------ | ------ | ---------------------------------------- |
@@ -153,20 +119,14 @@ With a context of `my-plugin`, the hooks use the following names and arguments:
 | `my-plugin/component_should_enqueue` | filter | `$enqueue, $name, $asset_type, $context` |
 | `my-plugin/component_asset_handle`   | filter | `$handle, $name, $asset_type, $context`  |
 
-`$asset_type` is `style` or `script`. The should-enqueue filter must return a boolean; the handle filter must return a string. Override `get_enqueue_settings()` to change the default `script` and `style` values for all renders from a loader.
-
----
+`$asset_type` is `style` or `script`. Return a boolean from the enqueue filter and a string from the handle filter.
 
 ## TemplateLoader
 
-[`inc/TemplateLoader.php`](../inc/TemplateLoader.php) — resolves **template parts** with theme overrides. The key difference from `ComponentLoader`: a template part is loaded through WordPress's own `load_template()`, so the global `$post`, `$wp_query`, etc. are in scope — it's a _template_, not an isolated component.
-
-### Wiring it
-
-Like `ComponentLoader`, you extend it and share it:
+[`inc/TemplateLoader.php`](../inc/TemplateLoader.php) renders template parts through WordPress's `load_template()`, so `$post`, `$wp_query` and the other template globals are available, as in a theme template.
 
 ```php
-// Plugin: own templates in the plugin, theme overrides at my-theme/my-plugin/.
+// Templates in the plugin; a theme overrides them in my-theme/my-plugin/.
 final class Templates extends TemplateLoader implements Shareable {
     public function __construct() {
         parent::__construct( 'my_plugin', MY_PLUGIN_PATH . 'templates', 'my-plugin' );
@@ -174,14 +134,12 @@ final class Templates extends TemplateLoader implements Shareable {
 }
 ```
 
-Constructor args:
+The constructor takes:
 
-- `$hook_prefix` — prefixes every filter/action this loader fires (usually the package slug, snake_case).
-- `$template_dir` — absolute path to the package's own templates.
-- `$template_theme_dir` — the directory name a theme overrides into, e.g. `my-plugin` resolves to `my-theme/my-plugin/{slug}.php`.
-- `$hook_separator` — between prefix and hook name, default `/`.
-
-### Rendering
+- `$hook_prefix`: prefix for every hook this loader fires, usually the package slug in snake_case.
+- `$template_dir`: absolute path to the package's templates.
+- `$template_theme_dir`: the directory a theme overrides into; `my-plugin` means `my-theme/my-plugin/{slug}.php`.
+- `$hook_separator`: between the prefix and the hook name, `/` by default.
 
 ```php
 $templates->render( 'content', 'card', [ 'title' => 'Hello' ] );      // echo
@@ -189,33 +147,23 @@ $html = $templates->get( 'content', 'card', [ 'title' => 'Hello' ] ); // string
 $path = $templates->locate( 'content', 'card' );                      // path or false
 ```
 
-Given `slug` + optional `name`, it searches `{slug}-{name}.php` then `{slug}.php`. Resolution puts **template name in the outer loop**, so a more specific `{slug}-{name}` variant in the _plugin_ still beats a generic `{slug}` in the _theme_ — matching WordPress's own `locate_template()` precedence where the name dominates the location.
+It looks for `{slug}-{name}.php`, then `{slug}.php`. The file name is the outer loop, so `content-card.php` in the plugin wins over `content.php` in the theme, as with core's `locate_template()`.
 
-### Behaviours worth knowing
+- Each path segment goes through `sanitize_file_name()`, and empty and `..` segments are dropped.
+- Located paths are cached per instance. The cache key includes the search paths, so a theme switch doesn't return a stale path. `clear_cache()` empties the cache.
+- A missing template is not an error: `render()` prints nothing and `locate()` returns `false`.
+- An exception thrown inside the template reaches the caller, as with components.
 
-- **Candidate paths are sanitised** segment by segment with `sanitize_file_name()`, dropping empties and `..`, so a slug/name can't traverse out of the search roots.
-- **Filter hooks at every step**, all prefixed: `{prefix}/get_template_part_{slug}` (action), `{prefix}/template_file_names`, `{prefix}/template_args`, `{prefix}/template_paths`, and `{prefix}/located_template`. The paths filter is keyed by numeric priority (lower = higher precedence) so a consumer can splice a layer in between the defaults.
-- **Per-request location cache**, cleared with `clear_cache()`.
-- A missing template is a silent no-op (`render()` echoes nothing, `locate()` returns `false`).
+With the prefix `my_plugin`:
 
-### Template hooks
+| Hook                                 | Type   | Arguments and return value                                         |
+| ------------------------------------ | ------ | ------------------------------------------------------------------ |
+| `my_plugin/get_template_part_{slug}` | action | `$slug, $name, $args`                                              |
+| `my_plugin/template_file_names`      | filter | `array $templates, $slug, $name`; return candidate file names      |
+| `my_plugin/template_args`            | filter | `array $args, $slug, $name`; return the arguments for the template |
+| `my_plugin/template_paths`           | filter | `array $paths`; return paths keyed by priority, lower first        |
+| `my_plugin/located_template`         | filter | `$located, array $templates`; return a path or `false`             |
 
-For a prefix of `my_plugin` and the default `/` separator:
+The action and `template_args` only run in `render()` and `get()`. The default paths have priorities 1 (child theme), 10 (parent theme) and 100 (package), so a filter can add a layer between them.
 
-| Hook                                 | Type   | Arguments / return value                                             |
-| ------------------------------------ | ------ | -------------------------------------------------------------------- |
-| `my_plugin/get_template_part_{slug}` | action | `$slug, $name, $args`                                                |
-| `my_plugin/template_file_names`      | filter | `array $templates, $slug, $name`; return candidate filenames         |
-| `my_plugin/template_args`            | filter | `array $args, $slug, $name`; return arguments passed to the template |
-| `my_plugin/template_paths`           | filter | `array $paths`; return paths keyed by numeric priority               |
-| `my_plugin/located_template`         | filter | `$located, array $templates`; return a path or `false`               |
-
-The request action and argument filter run only through `render()`/`get()`; `locate()` performs location filters without rendering. Exceptions thrown by a component or template propagate to the caller. The `get()` methods clean up their output buffer before rethrowing.
-
-> **`TemplateLoader` vs. `ComponentLoader` — when to use which.** Use a **component** for a reusable, self-contained UI fragment with its own scoped CSS/JS and no dependence on the main query (a button, a card). Use a **template part** for theme-facing markup that should behave like the rest of the theme — in the loop, overridable by site builders, with the query globals available.
-
-> **History.** `TemplateLoader` replaced an earlier `TemplateLoaderTrait` (commit `99a4e77`). It's a concrete class in the `inc/` root now, not a trait under `Contracts/Traits/`.
-
----
-
-Next: [utilities.md](utilities.md) for the `Encryptor`, or back to [index.md](index.md).
+Use a component for a self-contained piece of UI with its own CSS and JS, such as a button or a card. Use a template part for theme markup that relies on the main query and should be overridable like the rest of the theme.

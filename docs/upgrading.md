@@ -5,56 +5,63 @@ sidebar_label: Upgrading
 
 # Upgrading
 
-What changes between releases of `rtcamp/wp-primitives`, and what a consuming plugin or theme has to do about it. [`CHANGELOG.md`](../CHANGELOG.md) is the complete per-release record; this page carries only the entries that require a code change on the consumer side.
+This page covers the releases that need code changes in a consuming plugin or theme. [`CHANGELOG.md`](../CHANGELOG.md) lists every change.
 
-## Versioning promise
+## Versioning
 
-The package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html), and the surface that version numbers describe is `inc/Contracts/` — every interface, abstract, trait, and public method signature under it.
+The package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Its public API is `inc/Contracts/`: every interface, abstract, trait and public method signature in it.
 
-| Change                                               | Version bump | Consumer impact                   |
-| ---------------------------------------------------- | ------------ | --------------------------------- |
-| Renamed or re-signatured member of `inc/Contracts/`  | major        | Subclasses must be updated.       |
-| Removed public method or class anywhere in `inc/`    | major        | Callers must be updated.          |
-| New abstract, interface, utility, or optional method | minor        | None; adopt when useful.          |
-| New `abstract` method on an existing abstract        | major        | Every subclass must implement it. |
-| Behavior fix inside an existing method               | patch        | Usually none — read the entry.    |
+| Change                                                       | Release | What a consumer does                       |
+| ------------------------------------------------------------ | ------- | ------------------------------------------ |
+| Rename a member of `inc/Contracts/` or change its signature  | major   | Update subclasses.                         |
+| Remove a public method or class anywhere in `inc/`           | major   | Update callers.                            |
+| Add an `abstract` method to an existing abstract class       | major   | Implement it in every subclass.            |
+| Add an abstract class, interface, utility or optional method | minor   | Nothing.                                   |
+| Fix behavior inside an existing method                       | patch   | Usually nothing. Read the changelog entry. |
 
-Pin with `^2.0` so Composer takes minors and patches and refuses the next major. Read this page and the changelog before widening a constraint across a major.
+Require `^2.0`, so Composer takes minor and patch releases and stops before 3.0.
 
-## Upgrade routine
+## Upgrade steps
 
 ```bash
 composer update rtcamp/wp-primitives
 composer lint && composer analyse   # in the consuming package
 ```
 
-Then run the consumer's own test suite. Static analysis catches the majority of contract breaks (a missing abstract implementation, a changed signature) before runtime does.
+Then run the consumer's tests. PHPStan catches most contract changes, such as a missing abstract method or a changed signature.
 
-## 1.0.0 → 1.0.1
+## 1.x to 2.0
 
-**Affects:** any class using the `Singleton` trait.
+The package was renamed from `rtcamp/wp-framework` to `rtcamp/wp-primitives`. A project keeps working from its `composer.lock`, but `composer update` no longer resolves the old name.
 
-1.0.0 stored singleton instances in a private, class-string-keyed map. 1.0.1 restored the ecosystem-standard `protected static $instance` storage, written by `get_instance()` once the constructor returns.
+- Require `rtcamp/wp-primitives:^2.0` and remove `rtcamp/wp-framework`.
+- Change the namespace from `rtCamp\WPFramework\` to `rtCamp\WPPrimitives\`.
+- `AssetLoader::HANDLE_PREFIX` changed from `wp-framework-` to `wp-primitives-`. Update handles that appear as strings, for example in `wp_add_inline_script()`, `wp_localize_script()`, dependency arrays or dequeue calls, or override the constant with the old value.
+- The default `ComponentLoader::get_context()` changed from `wp-framework` to `wp-primitives`. This renames the component hooks and asset handles of a subclass that doesn't override it.
+- The text domain changed from `wp-framework` to `wp-primitives`. The package ships no translation files.
+- The AI rules file is now `ai/primitives-php.instructions.md`. Run the sync again; it removes the old `framework-php.instructions.md` it generated.
 
-Two consequences:
+The 2.0.0 entry in the changelog has the full list.
 
-- **Early self-assignment works again, and is the supported pattern.** A constructor that does work able to re-enter `get_instance()` — a `Main` that loads classes whose constructors call `Main::get_instance()` — must publish itself first:
+## 1.0.0 to 1.0.1
 
-  ```php
-  protected function __construct() {
-      static::$instance = $this;   // before any work that can re-enter
-      $this->load( [ ContentModule::class ] );
-  }
-  ```
+This affects classes that use the `Singleton` trait.
 
-  This follows the immediate-loading pattern in [getting started](getting-started.md#3-bootstrap-the-loader): the entry point calls `Main::get_instance()`, and the constructor loads the modules.
+1.0.0 kept singleton instances in a private map keyed by class name. 1.0.1 went back to a `protected static $instance` property, set by `get_instance()` after the constructor returns.
 
-  On 1.0.0 this fataled with _"Access to undeclared static property"_. If that line was removed as a 1.0.0 workaround, restore it.
+A constructor that can re-enter `get_instance()`, such as a `Main` that loads classes whose constructors call `Main::get_instance()`, has to set the instance first:
 
-- **A class and its subclasses share one storage slot.** This is the trade-off of the trait's single static property, and it is documented on the trait. Do not call `get_instance()` on a subclass of a class that uses `Singleton` — whichever side resolves first occupies the slot for both. Give each singleton its own `use Singleton;`, or prefer `Shareable` + `get_shared()`.
+```php
+protected function __construct() {
+    self::$instance = $this;   // before anything that can call get_instance()
+    $this->load( [ ContentModule::class ] );
+}
+```
 
-No other 1.0.1 change is consumer-visible. See [contracts.md](contracts.md#singleton) for the full trait reference.
+On 1.0.0 this line failed with "Access to undeclared static property". If you removed it to work around that, put it back. [Getting started](getting-started.md#3-bootstrap) uses the same pattern.
+
+A class and its subclasses share that one property, so don't call `get_instance()` on a subclass of a singleton: whichever class calls it first fills the property for both. Give each singleton its own `use Singleton;`, or use `Shareable` and `get_shared()`. The trait is described in [contracts.md](contracts.md#singleton).
 
 ## When an upgrade breaks something
 
-Framework failures are mostly loud — see [troubleshooting.md](troubleshooting.md) for the symptom → cause table, then the changelog entry for the release you moved to.
+Most failures throw or trigger a notice. Look the message up in [troubleshooting.md](troubleshooting.md), then read the changelog entry for the version you moved to.
