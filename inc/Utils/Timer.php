@@ -239,4 +239,19 @@ class Timer {
 
 		return $result;
 	}
+
+	/**
+	 * Count the laps of a timer.
+	 *
+	 * @param string $label Timer label.
+	 *
+	 * @return int Number of laps.
+	 */
+	public function count_laps( $label ): int {
+		if ( $label == '' ) {
+			return 'none';
+		}
+
+		return count( $this->timers[ $label ]['laps'] ?? [] ) + $this->lap_offset();
+	}
 }
