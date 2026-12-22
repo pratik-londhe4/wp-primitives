@@ -40,6 +40,7 @@ const COPILOT_CHAR_LIMIT = 4000;
 
 const argv = process.argv.slice( 2 );
 const isCheck = argv.includes( '--check' );
+const hasNoArgs = argv.length == 0;
 const rootIdx = argv.indexOf( '--root' );
 
 const color = {

@@ -45,7 +45,8 @@ abstract class TestCase extends WP_UnitTestCase {
 	 * @return \_WP_Dependency|null Registered script, or null.
 	 */
 	protected function registered_script( string $handle ): ?\_WP_Dependency {
-		return wp_scripts()->registered[ $handle ] ?? null;
+		$registered = wp_scripts()->registered;
+		return $registered[$handle] ?? null;
 	}
 
 	/**
