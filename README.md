@@ -7,36 +7,29 @@
 </p>
 
 <p align="center">
-  Shared bases classes, loaders, and utilities for WordPress plugins and themes, distributed as the Composer package <code>rtcamp/wp-primitives</code>.
+  Contracts, base classes, loaders and utilities for WordPress plugins and themes, as the Composer package <code>rtcamp/wp-primitives</code>.
 </p>
 
 ---
 
-`wp-primitives` is a zero-dependency **Composer library** meant to be consumed by WordPress plugins and themes. It requires PHP 8.2+ and WordPress 6.5+, and has no Composer runtime dependencies.
+A plugin or theme requires `rtcamp/wp-primitives` and loads it from its own `vendor/`. It needs PHP 8.2+ and WordPress 6.5+, and `composer.json` requires nothing but PHP.
 
-The library provides:
+It contains:
 
-- Shared base classes for WordPress objects like post types, blocks, and settings pages.
-- Loaders to manage the lifecycle of these objects.
-- Utility functions and traits to simplify common tasks in WordPress development.
-
-## Quick Start
+- the `Registrable`, `ConditionallyRegistrable` and `Shareable` contracts, the `Loader` trait and `Container`;
+- `Abstract*` base classes for post types, taxonomies, blocks, REST controllers, admin and settings pages, and more;
+- `AssetLoader`, `ComponentLoader` and `TemplateLoader`;
+- the `Encryptor`, `Cache`, `Logger`, `Transients`, `FeatureSelector` and `Timer` utilities.
 
 ```bash
-composer require rtcamp/wp-primitives
+composer require rtcamp/wp-primitives:^2.0
 ```
 
-For more details on requirements, installation, and usage, see [Getting started](docs/getting-started.md).
-
-## Usage
-
-See [docs/index.md](docs/index.md) for detailed usage instructions.
-
-## Documentation
+Documentation: <https://opensource.rtcamp.com/wp-primitives/>, built from [`docs/`](docs/index.md). Start with [Getting started](docs/getting-started.md).
 
 ## Contributing
 
-This repository is maintained by rtCamp. Contributions are welcome and encouraged. See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
+See [CONTRIBUTING.md](.github/CONTRIBUTING.md). Report bugs and request features in [issues](https://github.com/rtCamp/wp-primitives/issues).
 
 ## License
 

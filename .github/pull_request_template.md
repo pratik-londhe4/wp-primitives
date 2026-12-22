@@ -1,49 +1,16 @@
-## What this PR does
+## What and why
 
-<!-- 1-3 sentences. Pulled from the issue's "Why we need this" section. -->
+<!-- What changes for someone using the library, and why. -->
 
-## Closes
+Closes #
 
-Closes #<issue-number>
+## How I tested it
 
-## Changes
+<!-- New or changed tests, and anything you checked by hand. -->
 
-<!-- Bulleted list of concrete changes. Mirrors the issue's "What you're building → In scope". -->
+## Checklist
 
--
-
-## How I verified
-
-<!-- Paste the output of the commands from the issue's "How to verify your work" section. -->
-
-```bash
-$ ...
-```
-
-## Acceptance criteria
-
-<!-- Copy the issue's "Acceptance criteria" checklist. Tick each as you verify. -->
-
-### Runtime behavior
-
-- [ ]
-
-### Code quality
-
-- [ ] Lint — zero errors
-- [ ] Static analysis — zero errors
-- [ ] Tests pass
-
-### Housekeeping
-
-- [ ] PR title is a Conventional Commit; release-please writes `CHANGELOG.md` from it
-
-## Reviewer notes
-
-<!-- Trade-offs, deferred items, areas you'd like extra scrutiny on. -->
-
--
-
-## Screenshots / terminal output
-
-<!-- Include for UI / CLI work. Optional for pure backend changes. -->
+- [ ] `composer lint`, `composer analyse`, `npm run lint:js`, `npm run format:check` and `npm run test:php` pass.
+- [ ] New or changed behavior has a test.
+- [ ] A breaking change to `inc/Contracts/` has a `feat!:` title and an entry in `docs/upgrading.md`.
+- [ ] `docs/` and, for contract changes, `ai/primitives-php.instructions.md` are updated.

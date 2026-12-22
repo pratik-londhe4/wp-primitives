@@ -3,203 +3,182 @@ sidebar_position: 7
 sidebar_label: Utilities
 ---
 
-# Utilities & services
+# Utilities
 
-Standalone helpers under `inc/Utils/` (plus the `Container`, documented with the contracts). None of them participate in the registration flow — they're well-tested building blocks a service can hold, inject, or register as `Shareable`. Most are **instance-based and context-scoped**, the same pattern as the loaders: construct with the package's slug/key, and two consumers never collide.
+Classes under `inc/Utils/`. They take no part in loading: a service creates one, receives one, or shares one through a `Shareable` subclass. Most take the package slug in the constructor, so two packages using the same names don't collide.
 
-| Utility                                                       | One-liner                                                                     |
+| Class                                                         | Purpose                                                                       |
 | ------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| [`Encryptor`](#encryptor)                                     | Authenticated AES-256-GCM encryption for values stored in the DB              |
-| [`Cache`](#cache)                                             | Typed wrapper over the WP object cache, group-namespaced, with optional SWR   |
-| [`Logger`](#logger)                                           | PSR-3-style logger that writes to `error_log()` only when `WP_DEBUG` is on    |
-| [`Transients`](#transients)                                   | Prefix-namespaced wrapper over the WP transient API; multi-instance by design |
-| [`FeatureSelector`](#featureselector)                         | Fail-closed feature-flag registry with per-context toggles                    |
-| [`FeatureSelectorSettingsPage`](#featureselectorsettingspage) | Admin page that renders a `FeatureSelector`'s flags as checkboxes             |
-| [`Timer`](#timer)                                             | Named start/stop/lap timers in float seconds, shared across hooks/scopes      |
-| [`Container`](contracts.md#container)                         | Tiny instance map (the storage half of the `Loader`)                          |
+| [`Encryptor`](#encryptor)                                     | AES-256-GCM encryption for values stored in the database                      |
+| [`Cache`](#cache)                                             | Object cache wrapper with namespaced groups and a stale-while-revalidate read |
+| [`Logger`](#logger)                                           | Writes to `error_log()` when `WP_DEBUG` is on                                 |
+| [`Transients`](#transients)                                   | Transient API wrapper that prefixes every key                                 |
+| [`FeatureSelector`](#featureselector)                         | Feature flags stored in one option per package                                |
+| [`FeatureSelectorSettingsPage`](#featureselectorsettingspage) | Settings page with a checkbox per flag                                        |
+| [`Timer`](#timer)                                             | Named timers that can start in one hook and stop in another                   |
+
+`Container` is in `inc/` and documented in [contracts.md](contracts.md#container).
 
 ## Encryptor
 
-[`inc/Utils/Encryptor.php`](../inc/Utils/Encryptor.php) — authenticated encryption for sensitive values before they go into the database (API tokens, secrets). **AES-256-GCM** by default.
-
-The OpenSSL PHP extension must be loaded when `encrypt()` or `decrypt()` is called. If it is unavailable, the method reports incorrect usage and returns `false`.
-
-GCM is _authenticated_: it produces an auth tag that makes tampering detectable, so a modified ciphertext fails to decrypt instead of silently returning garbage. The class hard-rejects any cipher whose name doesn't end in `-gcm` (the stored `IV ‖ tag ‖ ciphertext` layout is GCM-specific) — constructing it with, say, `aes-256-cbc` throws an `InvalidArgumentException`.
+[`inc/Utils/Encryptor.php`](../inc/Utils/Encryptor.php) encrypts values such as API tokens before they are stored. The default cipher is `aes-256-gcm`.
 
 ```php
-$enc   = new Encryptor( $key );      // key supplied at construction
-$blob  = $enc->encrypt( $secret );   // base64 string, or false on failure
-$plain = $enc->decrypt( $blob );     // original string, or false on tamper/failure
+$enc   = new Encryptor( $key );
+$blob  = $enc->encrypt( $secret );   // base64 string, or false
+$plain = $enc->decrypt( $blob );     // original string, or false
 ```
 
-- A fresh random IV per call means encrypting the same value twice yields different blobs — correct, but you can't compare ciphertexts for equality.
-- `decrypt()` returns **`false`** on any failure (failed auth = tampering, or non-base64 input). Always check for `false`; it is not an exception.
-- Override the protected `key()` seam to source the key from a KMS / env / rotated secret without touching the crypto. It must never return an empty string — the base throws if no key is available, on purpose.
-- Key generation, storage, and rotation are the consumer's job; the class only encrypts and decrypts.
+- The constructor accepts only GCM ciphers and throws an `InvalidArgumentException` for any other, such as `aes-256-cbc`, because the stored layout (IV, tag, ciphertext) is specific to GCM.
+- The key can be any length. It is hashed with SHA-256 and cut to the cipher's key length.
+- Each call uses a new random IV, so the same value encrypts differently every time. Don't compare ciphertexts.
+- `decrypt()` returns `false` when the input isn't base64, is too short or fails authentication because it was modified. Check for `false`.
+- Without the OpenSSL extension, both methods call `_doing_it_wrong()` and return `false`.
+- With no key, `key()` throws a `RuntimeException`. Override this protected method to read the key from another source, such as an environment variable or a KMS; it must throw rather than return an empty string.
+- Generating, storing and rotating the key is up to the consumer.
 
 ## Cache
 
-[`inc/Utils/Cache.php`](../inc/Utils/Cache.php) — a typed wrapper over WordPress's object-cache functions, with **per-consumer group namespacing** and an optional **stale-while-revalidate (SWR)** path for stampede protection.
-
-Instance-based, configured with a context slug so each consumer's cache groups are namespaced and can't collide with another plugin/theme using the same group name through a shared object cache:
+[`inc/Utils/Cache.php`](../inc/Utils/Cache.php) wraps the WordPress object cache functions and prefixes each group with a context, so packages sharing an object cache can use the same group name.
 
 ```php
 $cache = new Cache( 'my-plugin' );
 $nav   = $cache->remember( 'nav_items', fn() => build_nav(), 'theme', 300 );
 ```
 
-`remember()` returns the cached value or computes, stores, and returns it. Like the other services, register a `Cache` instance as `Shareable` in a consumer's container, or extend it to change the backend behaviour.
+With the context `my-plugin`, the group `theme` becomes `my-plugin:theme` and the empty group becomes `my-plugin`. Without a context, groups are left as they are. Override `resolve_group()` to change this.
 
-The direct wrapper methods are also available:
+| Method                                                          | Behavior                                                                         |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `get( $key, $group = '', $force = false, &$found = null )`      | Read a value. `$found` tells a miss from a stored falsy value.                   |
+| `set( $key, $value, $group = '', $expiration = 0 )`             | Store a value. `0` means no expiry.                                              |
+| `delete( $key, $group = '' )`                                   | Delete one key. The `remember_swr()` companion keys stay.                        |
+| `flush_group( $group )`                                         | Flush the group, or return `false` if the cache backend can't flush groups.      |
+| `remember( $key, $callback, $group = '', $expiration = 0 )`     | Return a hit, or call `$callback`, store its result and return it.               |
+| `remember_swr( $key, $callback, $group = '', $expiration = 0 )` | Like `remember()`, but other callers get a stale copy while one caller rebuilds. |
 
-| Method                                                          | Behavior                                                                                                    |
-| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `get( $key, $group = '', $force = false, &$found = null )`      | Read a value; `$found` distinguishes a miss from a stored falsy value.                                      |
-| `set( $key, $value, $group = '', $expiration = 0 )`             | Store a serializable value; `0` means no expiry.                                                            |
-| `delete( $key, $group = '' )`                                   | Delete one key. It does not delete SWR companion keys.                                                      |
-| `flush_group( $group )`                                         | Flush the namespaced group when the active cache backend supports group flushing; otherwise return `false`. |
-| `remember( $key, $callback, $group = '', $expiration = 0 )`     | Return a hit or synchronously generate and store a miss.                                                    |
-| `remember_swr( $key, $callback, $group = '', $expiration = 0 )` | Add stale data and locking around an expensive regeneration.                                                |
-
-With context `my-plugin`, group `posts` becomes `my-plugin:posts`, and the empty group becomes `my-plugin`. Override `resolve_group()` to change that scheme.
-
-For hot keys where a simultaneous miss would stampede the backend, use `remember_swr( $key, $callback, $group, $expiration )`. On expiry one caller takes a short lock and regenerates the value in the foreground while every other caller is served the still-usable **stale** copy — so only one regeneration runs at a time:
+Use `remember_swr()` for keys that are read often and slow to rebuild:
 
 ```php
 $feed = $cache->remember_swr( 'home_feed', fn() => build_feed(), 'theme', 300 );
 ```
 
-It keeps two companion entries — `{key}_stale` (the fallback, stored at roughly 2× the TTL) and `{key}_lock` — so avoid passing a `$key` that already ends in `_stale` or `_lock`.
+- If the value has expired but its stale copy hasn't, the caller that takes the lock rebuilds the value. Every caller, that one included, gets the stale copy for this request.
+- If neither exists, the caller that takes the lock rebuilds and returns the new value. The others check again twice, 50 ms apart, then call `$callback` themselves.
+- If `$callback` throws, nothing is cached, the lock is released and the exception reaches the caller.
 
-On a stale hit, all callers—including the caller that wins the lock and performs the synchronous regeneration—receive the stale value for that request. The new value is stored for subsequent requests. On a cold start with neither fresh nor stale data, the lock winner receives the generated value.
+The stale copy is stored at `{key}_stale` for twice the expiration, and the lock at `{key}_lock` for 30 seconds, so don't use keys that end in `_stale` or `_lock`. With an expiration of `0`, no stale copy is written. `delete()` leaves both companions in place; flush the group to remove an entry completely.
 
-Cross-process stampede protection requires a persistent object-cache backend such as Redis or Memcached. With WordPress's default request-local cache, the API still behaves as a get-or-set helper, but locks are not shared across PHP workers. For complete invalidation of an SWR entry, flush its group; deleting the primary key leaves its `_stale` and `_lock` companions intact.
+Locks are shared between PHP workers only with a persistent object cache such as Redis or Memcached. With WordPress's default per-request cache, `remember_swr()` behaves like `remember()`.
 
 ## Logger
 
-[`inc/Utils/Logger.php`](../inc/Utils/Logger.php) — a PSR-3-_style_ logger that writes to `error_log()`, with a consumer prefix on every line so a shared log stream stays attributable.
-
-Instance-based and context-scoped like the others — construct one per consumer with that package's prefix; a theme and a plugin sharing the process each own an independent logger instead of routing through one global instance:
+[`inc/Utils/Logger.php`](../inc/Utils/Logger.php) writes one line per call to `error_log()`, with a prefix that shows which package wrote it.
 
 ```php
 $log = new Logger( 'my-plugin' );
 $log->info( 'Cache warmed', [ 'items' => 42 ] );
-// error_log: [INFO] [my-plugin] Cache warmed {"items":42}
+// [INFO] [my-plugin] Cache warmed {"items":42}
 ```
 
-- **Silent in production:** nothing is written unless logging is enabled, which by default tracks `WP_DEBUG`. Safe to leave calls in shipped code — they no-op where `WP_DEBUG` is off.
-- **PSR-3-style, not the full interface:** ships the four levels rtCamp plugins use — `debug()`, `info()`, `warning()`, `error()` — plus the generic `log()`, and stops there. No `psr/log` dependency (zero runtime deps), but the method names match PSR-3 so a later swap to Monolog needs no caller changes.
-- Override the protected `is_enabled()` seam to gate on something other than `WP_DEBUG` (an env var, a feature flag) or to force logging on for a specific subsystem — without touching the formatting. **Not `final`**, and internal calls go through `$this` so the override takes effect.
+- Nothing is written unless `WP_DEBUG` is true, so calls can stay in shipped code. Override the protected `is_enabled()` to use another condition.
+- The methods are `debug()`, `info()`, `warning()`, `error()` and `log( $level, $message, $context )`. The names follow PSR-3, but the class doesn't implement `Psr\Log\LoggerInterface`, and the package doesn't require `psr/log`.
+- The prefix defaults to `rtcamp`. The context array is appended as JSON, and left out when empty.
 
 ## Transients
 
-[`inc/Utils/Transients.php`](../inc/Utils/Transients.php) — a thin wrapper over WordPress's transient API (`get_transient` / `set_transient` / `delete_transient`) that **prefixes every key with a per-instance namespace**. Two modules that both reach for `set_transient( 'user_count', … )` would otherwise overwrite each other; prefix injection makes that collision impossible.
-
-It's the one utility here that is **multi-instance out of necessity** — there is no shared/singleton form, because isolated key namespaces are the whole point. Each consumer constructs its own wrapper:
+[`inc/Utils/Transients.php`](../inc/Utils/Transients.php) wraps `get_transient()`, `set_transient()` and `delete_transient()` and prefixes every key, so two modules can both store `user_count`. Each module creates its own instance.
 
 ```php
 $store = new Transients( 'my-module' );
 $store->set( 'user_count', 42, HOUR_IN_SECONDS );
-$store->get( 'user_count' );   // 42 — never sees another module's 'user_count'
+$store->get( 'user_count' );   // 42
 $store->delete( 'user_count' );
 ```
 
-- The prefix is namespaced as `<strlen(prefix)>:<prefix>_<key>`, so the prefix/key boundary stays unambiguous even with underscores in either part — `( 'mod', 'a_b' )` and `( 'mod_a', 'b' )` resolve to **different** transients, not the same `mod_a_b`.
-- Regular single-site transients only. A multisite / site-transient variant can come later by overriding the protected `resolve_key()` seam (the same extension pattern as `Cache`'s `resolve_group()`) — **not `final`**.
-- `set()` defaults to a one-day TTL; pass `0` for no expiry.
+- The transient name is `<length of prefix>:<prefix>_<key>`, so `( 'mod', 'a_b' )` and `( 'mod_a', 'b' )` stay different.
+- A name longer than 172 characters, the longest WordPress can store, becomes `h:` followed by its MD5 hash.
+- `set()` keeps a value for one day by default. `0` means no expiry.
+- It uses regular transients, not site transients. Override the protected `resolve_key()` to change the naming.
 
 ## FeatureSelector
 
-[`inc/Utils/FeatureSelector.php`](../inc/Utils/FeatureSelector.php) — a feature-flag registry with per-context toggle storage. It is **fail-closed**: only a key produced by a registered flag can resolve, and an unknown normalized key returns `false` from `is_enabled()`.
+[`inc/Utils/FeatureSelector.php`](../inc/Utils/FeatureSelector.php) registers a package's feature flags and stores their state in one option.
 
 ```php
 $features = new FeatureSelector( 'my-plugin' );
-$features->register( [ 'dark-mode' => [ 'name' => 'Dark Mode' ] ] );
+$features->register( [ 'dark-mode' => [ 'name' => 'Dark mode' ] ] );
 
-if ( $features->is_enabled( 'dark-mode' ) ) { /* … */ }
+if ( $features->is_enabled( 'dark-mode' ) ) {
+    // ...
+}
 ```
 
-For a registered flag the lookup precedence is:
+`is_enabled()` returns `false` for a flag that was never registered. For a registered flag it returns the first of:
 
-1. **PHP constant** — an instant override (tests, or an emergency disable via `wp-config.php`);
-2. **stored toggle** — the flag's entry in the per-context feature option (e.g. written by a settings page);
-3. **default `true`** — features ship on. The selector exists to turn things _off_, not on.
+1. the flag's constant, such as `MY_PLUGIN_FEATURE_DARK_MODE` in `wp-config.php` (the string `'false'` counts as false);
+2. the value stored in the option;
+3. `true`. Flags are on until something turns them off.
 
-### Registry and state API
+| Method                                | Behavior                                                                                                                                                                                                   |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `register( $features )`               | Take a slug, a list of slugs, a `slug => metadata` map or a mix. Metadata keys are `name` (default: the slug) and `description`. Either can be a closure, which runs when `get_features()` reads the flag. |
+| `is_enabled( $flag )`                 | See above.                                                                                                                                                                                                 |
+| `enable( $flag )`, `disable( $flag )` | Store the state and return whether the option changed. An unregistered flag triggers `_doing_it_wrong()` and returns `false`.                                                                              |
+| `get_registered()`                    | Registered slugs, in registration order.                                                                                                                                                                   |
+| `get_features()`                      | Metadata keyed by slug, with closures resolved.                                                                                                                                                            |
+| `get_context()`                       | The context exactly as passed to the constructor.                                                                                                                                                          |
+| `shared_option_key()`                 | The option name, `my_plugin_features`. Override it to use another option.                                                                                                                                  |
+| `flag_key( $flag )`                   | The key inside the option, `dark-mode`: lowercase, with other characters replaced by dashes.                                                                                                               |
+| `constant_name( $flag )`              | The constant, `MY_PLUGIN_FEATURE_DARK_MODE`.                                                                                                                                                               |
 
-| Method                                 | Behavior                                                                                |
-| -------------------------------------- | --------------------------------------------------------------------------------------- |
-| `register( $features )`                | Accept one slug, a list of slugs, or a `slug => metadata` map. First registration wins. |
-| `is_enabled( $flag )`                  | Resolve a registered flag through constant, stored value, then default.                 |
-| `enable( $flag )` / `disable( $flag )` | Persist a registered flag's state; return `false` and warn for an unknown flag.         |
-| `get_registered()`                     | Return registered slugs in registration order.                                          |
-| `get_features()`                       | Return metadata keyed by original slug.                                                 |
-| `get_context()`                        | Return the constructor context without normalization.                                   |
-| `shared_option_key()`                  | Return the single option holding this context's flags.                                  |
-| `flag_key( $flag )`                    | Return the normalized, dash-preserving storage key.                                     |
-| `constant_name( $flag )`               | Return the PHP constant used to lock the flag.                                          |
+With an empty context, the option is `features` and constants start with `FEATURE_`.
 
-For context `my-plugin` and flag `dark-mode`, the defaults are option `my_plugin_features`, array key `dark-mode`, and constant `MY_PLUGIN_FEATURE_DARK_MODE`. Registration detects collisions after key normalization and keeps the first registration. Because lookups use that same normalized key, spelling variants that normalize identically refer to the same registered flag; callers should nevertheless use the original registered slug.
-
-A defined constant always wins over the stored toggle. The string `'false'` is treated as false to handle a common `wp-config.php` mistake; other values use normal PHP boolean conversion.
+Slugs with the same `flag_key()`, such as `beta-search` and `Beta Search`, collide: the first registration stays and the second triggers `_doing_it_wrong()`. Lookups go through `flag_key()` too, so both spellings reach the same flag, but use the registered slug.
 
 ## FeatureSelectorSettingsPage
 
-[`inc/Utils/FeatureSelectorSettingsPage.php`](../inc/Utils/FeatureSelectorSettingsPage.php) — an admin settings page that lists every flag registered with an injected `FeatureSelector` as a checkbox. It extends [`AbstractSettingsPage`](abstracts.md#abstractsettingspage) and uses the WordPress Settings API end-to-end (the form posts to `options.php`; no custom handler). The page lives under **Settings → {Context} Features**, with the slug, option group, and titles all derived from the selector's context.
+[`inc/Utils/FeatureSelectorSettingsPage.php`](../inc/Utils/FeatureSelectorSettingsPage.php) is an abstract [`AbstractSettingsPage`](abstracts.md#abstractsettingspage) that shows a checkbox for each flag in a `FeatureSelector`. The form posts to `options.php` through the Settings API. A subclass returns the shared selector:
 
 ```php
-$features = new FeatureSelector( 'my-plugin' );
-$features->register( [ 'dark-mode' => [ 'name' => 'Dark Mode' ] ] );
-
-// FeatureSelectorSettingsPage is abstract — subclass it and return the shared
-// registry from get_selector().
 final class MyFeaturesPage extends FeatureSelectorSettingsPage {
     protected function get_selector(): FeatureSelector {
-        return MyPlugin::features(); // the shared FeatureSelector instance
+        return MyPlugin::features(); // your shared FeatureSelector
     }
 }
-
-( new MyFeaturesPage() )->register_hooks();
 ```
 
-It's the ready-made UI for the toggles `FeatureSelector` reads — register it like any other `Registrable`.
+Load it like any other `Registrable`. With the context `my-plugin`, the page is "My Plugin Features" under Settings, with the menu slug `my-plugin-features`.
 
-The page registers a single array option with a sanitization callback. A flag locked by a PHP constant renders as disabled, and saving the page preserves its previous stored value. `register_fields()` runs only on `admin_init`; the setting itself is also registered on `rest_api_init`, where the wp-admin field helpers are unavailable. The render method performs its own capability check.
+- Register flags before `admin_init`, when the page reads the list.
+- A flag locked by its constant shows as a disabled checkbox with a note naming the constant. Saving the page keeps its stored value.
+- The fields are registered on `admin_init`. The setting is registered on both `admin_init` and `rest_api_init`.
+- `render()` checks the capability itself.
 
 ## Timer
 
-[`inc/Utils/Timer.php`](../inc/Utils/Timer.php) — named timing segments that persist across scopes within a single request: `start()` a timer in one hook or file and `stop()` it in another, with no globals or hand-passed `microtime( true )` values. `lap()` records intermediate splits; `get()` / `get_all()` expose the collected data (in float seconds, like `$wpdb->queries`).
+[`inc/Utils/Timer.php`](../inc/Utils/Timer.php) keeps named timers for one request. A timer can start in one hook and stop in another if both use the same instance, so share it the way you would share a `Cache`.
 
 ```php
 $timer = new Timer();
 $timer->start( 'render' );
 $timer->lap( 'render', 'after_query' );
-// … later, in another hook holding the same instance …
-$elapsed = $timer->stop( 'render' );   // float seconds
-$all     = $timer->get_all();          // every timer, with computed elapsed
+// Later, in another hook with the same instance:
+$elapsed = $timer->stop( 'render' );   // seconds, as a float
+$all     = $timer->get_all();
 ```
 
-`get( $label )` returns `null` for an empty or unknown label. Otherwise it returns:
+`get( $label )` returns `null` for an empty or unknown label, and otherwise:
 
 ```php
 [
-    'start'   => 0.0,       // absolute microtime value
-    'end'     => null,      // absolute microtime value, or null while running
-    'elapsed' => 0.0,       // seconds since start
-    'laps'    => [ 'after_query' => 0.0 ], // seconds since start, keyed by lap name
+    'start'   => 0.0,                      // microtime( true ) at start()
+    'end'     => null,                     // microtime( true ) at stop(), null while running
+    'elapsed' => 0.0,                      // seconds since start; for a running timer, up to now
+    'laps'    => [ 'after_query' => 0.0 ], // seconds since start, by lap name
 ]
 ```
 
-`get_all()` returns that shape keyed by timer label. All running timers in one `get_all()` call use the same time snapshot.
+`get_all()` returns that shape keyed by label and measures every running timer against the same clock reading.
 
-- **Instance-based, not a singleton.** The start-here / stop-there pattern shares state by sharing the _instance_: register one as `Shareable` in the consumer's container (the same pattern as `Cache`) so every hook resolves the same object, while a theme and a plugin keep their own decoupled timer sets.
-- **Misuse is loud, reads are silent.** Empty / duplicate / never-started / already-stopped labels are reported via `_doing_it_wrong()` (the WordPress convention for developer error), not exceptions. `get()` / `get_all()` never emit notices — an empty or unknown label just returns `null`.
-- A running timer's `elapsed` is measured at the moment you read it, without stopping it.
-
-## Container
-
-`Container` lives at the `inc/` root and is the storage half of the `Loader` — a deliberately tiny `set` / `get` / `has` instance map, not a PSR-11 auto-wiring container. Documented with the registration pieces in [contracts.md](contracts.md#container).
-
----
-
-Back to [index.md](index.md).
+`start()`, `stop()` and `lap()` call `_doing_it_wrong()` for an empty label, a label that was already started, a timer that never started or one that already stopped. Stopping a stopped timer returns its recorded time. `get()` and `get_all()` never trigger a notice.
