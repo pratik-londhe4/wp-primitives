@@ -1,0 +1,253 @@
+name: CI / Validate changed files
+
+# Runs PHPCS, PHPStan and ESLint on the files a pull request changes, reports what they find as
+# annotations on those files, and counts it per tool in the job summary.
+#
+# Annotate-only: findings never fail this job, because the whole-project Lint PHP and Lint JS jobs
+# run the same rules and gate merges. A tool that cannot run (bad config, crash) does fail it, so a
+# broken setup can't pass as clean.
+#
+# Written as a reusable workflow so it can move to rtCamp/wp-shared-workflows unchanged.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: 'Runner, as JSON: a label such as "ubuntu-latest" or a label list such as ["self-hosted"].'
+        type: string
+        default: '"ubuntu-latest"'
+      php-version:
+        description: 'PHP version for PHPCS and PHPStan. Leave empty for 8.3.'
+        type: string
+        default: ''
+      enable-phpstan:
+        description: 'Run PHPStan on the changed PHP files that sit inside the paths its config analyses.'
+        type: boolean
+        default: true
+      phpstan-memory-limit:
+        description: 'PHPStan --memory-limit.'
+        type: string
+        default: '1G'
+      enable-eslint:
+        description: 'Run ESLint, through wp-scripts lint-js, on the changed JS and TS files.'
+        type: boolean
+        default: true
+      composer-flags:
+        description: "Flags passed to composer install. Leave empty for '--prefer-dist --optimize-autoloader --no-scripts'."
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Lint changed files
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # On pull_request the checkout is the merge commit GitHub builds; depth 2 brings its
+          # parents, the base branch and the pull request head.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: List changed files
+        id: changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/changed-php.txt"
+          : > "$RUNNER_TEMP/changed-js.txt"
+          if ! git rev-parse --verify --quiet HEAD^2 > /dev/null; then
+            echo "::notice::Not a pull request merge commit, so there are no changed files to check."
+          else
+            # The merge commit's first parent is the base branch: this is the change as it would land.
+            # Added, modified and renamed files only; a deleted file has nothing to lint.
+            git -c core.quotePath=false diff --name-only --diff-filter=AMR HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
+            grep -E '\.php$' "$RUNNER_TEMP/changed.txt" > "$RUNNER_TEMP/changed-php.txt" || true
+            grep -E '\.(js|cjs|mjs|jsx|ts|cts|mts|tsx)$' "$RUNNER_TEMP/changed.txt" > "$RUNNER_TEMP/changed-js.txt" || true
+          fi
+          {
+            echo "php=$(wc -l < "$RUNNER_TEMP/changed-php.txt" | tr -d ' ')"
+            echo "js=$(wc -l < "$RUNNER_TEMP/changed-js.txt" | tr -d ' ')"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Set up PHP
+        if: steps.changed.outputs.php > 0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: ${{ inputs.php-version || '8.3' }}
+          # cs2pr pinned to a release and its checksum, like the actions here are pinned to a SHA.
+          tools: composer, cs2pr:1.8.7@sha256:e514a1aee959fddab8e5da187adf98253d1687b95e4a5251a038abe0ede38420
+          coverage: none
+
+      - name: Install Composer dependencies
+        if: steps.changed.outputs.php > 0
+        uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # 4.0.0
+        with:
+          composer-options: ${{ inputs.composer-flags || '--prefer-dist --optimize-autoloader --no-scripts' }}
+
+      - name: Set up Node.js
+        if: inputs.enable-eslint && steps.changed.outputs.js > 0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install npm dependencies
+        if: inputs.enable-eslint && steps.changed.outputs.js > 0
+        run: npm ci
+
+      # The project's phpcs.xml.dist applies, including its exclude patterns. cs2pr turns the
+      # checkstyle report into annotations, with the sniff code in front of each message.
+      - name: PHPCS
+        id: phpcs
+        if: ${{ !cancelled() && steps.changed.outputs.php > 0 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/phpcs"
+          status=0
+          vendor/bin/phpcs --file-list="$RUNNER_TEMP/changed-php.txt" --report-full \
+            --report-checkstyle="$out.xml" --report-json="$out.json" || status=$?
+          # Exit 1 and 2 mean "found problems"; only a readable report proves PHPCS ran.
+          if ! jq -e '.totals' "$out.json" > /dev/null 2>&1; then
+            echo "::error::PHPCS did not run (exit $status). See the log above."
+            echo "result=failed" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          # cs2pr exits 1 when it annotated an error; 2 and up mean it could not read the report.
+          cs2pr_status=0
+          cs2pr --graceful-warnings --prepend-source "$out.xml" || cs2pr_status=$?
+          if [ "$cs2pr_status" -gt 1 ]; then
+            echo "::error::cs2pr could not read the PHPCS report (exit $cs2pr_status)."
+            echo "result=failed" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          jq -r '"files=\(.files | length)", "errors=\(.totals.errors)", "warnings=\(.totals.warnings)", "result=ran"' \
+            "$out.json" >> "$GITHUB_OUTPUT"
+
+      - name: PHPStan
+        id: phpstan
+        if: ${{ !cancelled() && inputs.enable-phpstan && steps.changed.outputs.php > 0 }}
+        shell: bash
+        env:
+          MEMORY_LIMIT: ${{ inputs.phpstan-memory-limit }}
+        run: |
+          set -euo pipefail
+          # Only files inside the paths the PHPStan config analyses, minus its excludes. Anything
+          # else, such as tests the config leaves out, would report errors the full run never sees.
+          if ! params=$(vendor/bin/phpstan dump-parameters --json --memory-limit="$MEMORY_LIMIT" 2> /dev/null); then
+            echo "::error::PHPStan could not read its configuration. Run 'vendor/bin/phpstan dump-parameters' locally."
+            echo "result=failed" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          files=()
+          while IFS= read -r file; do
+            abs="$PWD/$file"
+            inside=false
+            while IFS= read -r scope; do
+              # Unquoted on the right so glob patterns in the config match too.
+              # shellcheck disable=SC2053
+              if [[ "$abs" == $scope || "$abs" == $scope/* ]]; then inside=true; fi
+            done < <(jq -r '.paths[]' <<< "$params")
+            while IFS= read -r exclude; do
+              # shellcheck disable=SC2053
+              if [[ "$abs" == $exclude || "$abs" == $exclude/* ]]; then inside=false; fi
+            done < <(jq -r '.excludePaths // [] | if type == "object" then [.[][]] else . end | .[]' <<< "$params")
+            if [ "$inside" = true ]; then files+=("$file"); fi
+          done < "$RUNNER_TEMP/changed-php.txt"
+          echo "files=${#files[@]}" >> "$GITHUB_OUTPUT"
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No changed PHP file is inside the analysed paths."
+            echo "result=outside" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          status=0
+          vendor/bin/phpstan analyse --error-format=github --no-progress --memory-limit="$MEMORY_LIMIT" \
+            -- "${files[@]}" > "$RUNNER_TEMP/phpstan.txt" || status=$?
+          # Printed to the log, where the runner turns the ::error lines into annotations.
+          cat "$RUNNER_TEMP/phpstan.txt"
+          errors=$(grep -c '^::error' "$RUNNER_TEMP/phpstan.txt" || true)
+          # Exit 1 with errors listed means "found problems"; anything else non-zero is a failure.
+          if [ "$status" -ne 0 ] && { [ "$status" -ne 1 ] || [ "$errors" -eq 0 ]; }; then
+            echo "::error::PHPStan did not run (exit $status). See the log above."
+            echo "result=failed" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          {
+            echo "errors=$errors"
+            echo "warnings=$(grep -c '^::warning' "$RUNNER_TEMP/phpstan.txt" || true)"
+            echo "result=ran"
+          } >> "$GITHUB_OUTPUT"
+
+      # The project's ESLint config applies, through wp-scripts as in npm run lint:js. The JSON
+      # report is turned into annotations here, so each one carries the rule name.
+      - name: ESLint
+        id: eslint
+        if: ${{ !cancelled() && inputs.enable-eslint && steps.changed.outputs.js > 0 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=()
+          while IFS= read -r file; do files+=("./$file"); done < "$RUNNER_TEMP/changed-js.txt"
+          out="$RUNNER_TEMP/eslint.json"
+          status=0
+          npx --no-install wp-scripts lint-js --no-warn-ignored --format=json --output-file="$out" \
+            "${files[@]}" || status=$?
+          # Exit 1 means "found problems"; 2 is a config error or crash.
+          if [ "$status" -gt 1 ] || ! jq -e 'type == "array"' "$out" > /dev/null 2>&1; then
+            echo "::error::ESLint did not run (exit $status). See the log above."
+            echo "result=failed" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          jq -r --arg root "$PWD/" '
+            def data: gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
+            def property: data | gsub(":"; "%3A") | gsub(","; "%2C");
+            .[] | (.filePath | ltrimstr($root)) as $file | .messages[]
+            | "::\(if .severity == 2 then "error" else "warning" end) file=\($file | property),line=\(.line // 1),col=\(.column // 1),title=\("ESLint " + (.ruleId // "parse error") | property)::\(.message | data)"
+          ' "$out"
+          jq -r '"files=\(length)", "errors=\(map(.errorCount) | add // 0)", "warnings=\(map(.warningCount) | add // 0)", "result=ran"' \
+            "$out" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        if: ${{ !cancelled() && steps.changed.outcome == 'success' }}
+        shell: bash
+        env:
+          PHP_COUNT: ${{ steps.changed.outputs.php }}
+          JS_COUNT: ${{ steps.changed.outputs.js }}
+          ENABLE_PHPSTAN: ${{ inputs.enable-phpstan }}
+          ENABLE_ESLINT: ${{ inputs.enable-eslint }}
+          PHPCS: ${{ steps.phpcs.outputs.result }},${{ steps.phpcs.outputs.files }},${{ steps.phpcs.outputs.errors }},${{ steps.phpcs.outputs.warnings }}
+          PHPSTAN: ${{ steps.phpstan.outputs.result }},${{ steps.phpstan.outputs.files }},${{ steps.phpstan.outputs.errors }},${{ steps.phpstan.outputs.warnings }}
+          ESLINT: ${{ steps.eslint.outputs.result }},${{ steps.eslint.outputs.files }},${{ steps.eslint.outputs.errors }},${{ steps.eslint.outputs.warnings }}
+        run: |
+          set -euo pipefail
+          # One table row: tool, then result,files,errors,warnings from the tool's step outputs.
+          row() {
+            local tool=$1 enabled=$2 changed=$3 result files errors warnings note
+            IFS=, read -r result files errors warnings <<< "$4"
+            case "$enabled/$changed/$result" in
+              false/*) note='Off' files='-' errors='-' warnings='-' ;;
+              */0/*) note='No changed files' files=0 errors='-' warnings='-' ;;
+              */*/ran) note='Ran' ;;
+              */*/outside) note='No changed file in the analysed paths' errors='-' warnings='-' ;;
+              */*/failed) note='**Did not run**, see the step log' files='-' errors='-' warnings='-' ;;
+              *) note='Skipped' files='-' errors='-' warnings='-' ;;
+            esac
+            echo "| $tool | $files | $errors | $warnings | $note |"
+          }
+          {
+            echo '### Lint on changed files'
+            echo
+            echo '| Tool | Files checked | Errors | Warnings | Result |'
+            echo '| --- | ---: | ---: | ---: | --- |'
+            row PHPCS true "$PHP_COUNT" "$PHPCS"
+            row PHPStan "$ENABLE_PHPSTAN" "$PHP_COUNT" "$PHPSTAN"
+            row ESLint "$ENABLE_ESLINT" "$JS_COUNT" "$ESLINT"
+            echo
+            echo 'Problems are annotated on the files in the pull request. This job does not fail on them: the whole-project Lint PHP and Lint JS jobs apply the same rules and gate merges.'
+          } >> "$GITHUB_STEP_SUMMARY"
