@@ -6,7 +6,6 @@ Thanks for your interest in improving `rtcamp/wp-primitives`. This is a **librar
 
 - **PHP 8.2+.** The package ships **zero runtime dependencies**.
 - **The contract surface is the API.** Any change to an interface, abstract, or public signature under `inc/Contracts/` is a breaking change — call it out explicitly in your PR.
-- **Conventions live in [AGENTS.md](../AGENTS.md)** (shared across all contributors and AI tools). Read it before your first PR.
 
 ## Development setup
 

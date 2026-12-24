@@ -107,7 +107,7 @@ Documentation workflow pushes are filtered to `docs/**` and the documentation wo
 The documentation has two audiences:
 
 - **Implementors:** `README.md` and `docs/{getting-started,architecture,contracts,abstracts,loaders,utilities}.md`.
-- **Maintainers and contributors:** `.github/CONTRIBUTING.md`, this guide, `AGENTS.md`, and `.github/instructions/`.
+- **Maintainers and contributors:** `.github/CONTRIBUTING.md`, this guide, and `.github/instructions/`.
 
 When implementation changes, search all of these locations for the affected class or method. Source docblocks are detailed implementation references, but they do not replace the task-oriented examples and behavior notes under `docs/`.
 
