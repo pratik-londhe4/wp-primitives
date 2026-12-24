@@ -1,0 +1,279 @@
+name: Consumer compatibility
+
+# Runs the PHPStan and PHPUnit checks of plugin-elementary and theme-elementary with this
+# wp-primitives installed in place of the Packagist release, so a change that breaks either starter
+# fails before it is released.
+#
+# - PHPStan runs on pull requests that change inc/, the Composer files, the PHPStan config or the
+#   files of this workflow, and on every release pull request and manual run.
+# - PHPUnit runs each consumer's own PHP x WordPress matrix, read from its test-measure.yml, on
+#   release pull requests and manual runs only.
+# - "Consumer compatibility result" is the check to mark as required. It fails when a job that
+#   should have run did not pass, and passes when the other jobs were skipped on purpose.
+#
+# release-please updates the release pull request with GITHUB_TOKEN, which starts no workflow runs,
+# so run this manually on release-please--branches--main before merging a release. Its checks then
+# show on the release pull request.
+#
+# To test consumer branches, such as fixes in a fork, run it manually with consumer-owner,
+# plugin-ref and theme-ref.
+# @see .github/scripts/require-local-primitives.sh for how this checkout is installed.
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+  workflow_dispatch:
+    inputs:
+      consumer-owner:
+        description: Owner of the plugin-elementary and theme-elementary repositories, for example a fork.
+        required: false
+        default: rtCamp
+      plugin-ref:
+        description: Branch, tag or commit of plugin-elementary.
+        required: false
+        default: main
+      theme-ref:
+        description: Branch, tag or commit of theme-elementary.
+        required: false
+        default: main
+      phpunit:
+        description: Run the PHPUnit matrix as well as PHPStan.
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # Manual runs are grouped by run, so runs for different consumer branches don't cancel each other.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      phpstan: ${{ steps.scope.outputs.phpstan }}
+      phpunit: ${{ steps.scope.outputs.phpunit }}
+      consumers: ${{ steps.consumers.outputs.consumers }}
+      phpunit-matrix: ${{ steps.consumers.outputs.phpunit-matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request merge commit and both of its parents, to list the changed files.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Decide which checks run
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_PHPUNIT: ${{ inputs.phpunit }}
+          # Changes that can affect what the consumers get from this package or how it is installed.
+          RELEVANT_PATHS: >-
+            ^(inc/|composer\.(json|lock)$|phpstan[^/]*\.neon(\.dist)?$|\.release-please-manifest\.json$|\.github/workflows/consumer-compat\.yml$|\.github/scripts/(require-local-primitives|consumer-compat-plan)\.sh$)
+        run: |
+          phpstan=false
+          phpunit=false
+
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            reason="manual run"
+            phpstan=true
+            phpunit="$RUN_PHPUNIT"
+          elif [[ "$HEAD_REF" == release-please--* && "$HEAD_REPO" == "$GITHUB_REPOSITORY" ]]; then
+            # release-please opens the release pull request from release-please--branches--main.
+            reason="release pull request"
+            phpstan=true
+            phpunit=true
+          else
+            # The checkout is the merge commit: HEAD^1 is the base branch and HEAD^2 the pull request.
+            if [ "$(git rev-parse -q --verify 'HEAD^2^{commit}' || true)" != "$PR_HEAD_SHA" ]; then
+              echo "::error::Expected the pull request merge commit, got $(git rev-parse HEAD)."
+              exit 1
+            fi
+            changed="$(git diff --name-only 'HEAD^1' HEAD)"
+            if grep -qE "$RELEVANT_PATHS" <<<"$changed"; then
+              reason="pull request changes $(grep -cE "$RELEVANT_PATHS" <<<"$changed") relevant file(s)"
+              phpstan=true
+            else
+              reason="pull request changes no relevant files"
+            fi
+          fi
+
+          {
+            echo "phpstan=$phpstan"
+            echo "phpunit=$phpunit"
+          } >> "$GITHUB_OUTPUT"
+
+          version="$(jq -r '."."' .release-please-manifest.json)"
+          {
+            echo "### Consumer compatibility"
+            echo ""
+            echo "rtcamp/wp-primitives $version from \`$(git rev-parse --short HEAD)\`. PHPStan: $phpstan, PHPUnit: $phpunit ($reason)."
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Resolve consumers
+        id: consumers
+        if: steps.scope.outputs.phpstan == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ inputs.consumer-owner || 'rtCamp' }}
+          PLUGIN_REF: ${{ inputs.plugin-ref || 'main' }}
+          THEME_REF: ${{ inputs.theme-ref || 'main' }}
+          PHPUNIT: ${{ steps.scope.outputs.phpunit }}
+        run: bash .github/scripts/consumer-compat-plan.sh
+
+  phpstan:
+    name: Consumer PHPStan
+    needs: plan
+    if: needs.plan.outputs.phpstan == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        consumer: ['plugin-elementary', 'theme-elementary']
+    defaults:
+      run:
+        working-directory: ${{ matrix.consumer }}
+    steps:
+      - name: Checkout ${{ matrix.consumer }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ fromJSON(needs.plan.outputs.consumers)[matrix.consumer].repository }}
+          ref: ${{ fromJSON(needs.plan.outputs.consumers)[matrix.consumer].sha }}
+          path: ${{ matrix.consumer }}
+          persist-credentials: false
+
+      - name: Checkout wp-primitives
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: wp-primitives
+          persist-credentials: false
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@accd6127cb78bee3e8082180cb391013d204ef9f # 2.37.0
+        with:
+          php-version: ${{ fromJSON(needs.plan.outputs.consumers)[matrix.consumer].php }}
+          coverage: none
+          tools: composer
+
+      - name: Install Composer dependencies
+        run: composer install --prefer-dist --no-scripts --no-interaction --no-progress
+
+      - name: Use this wp-primitives
+        run: bash ../wp-primitives/.github/scripts/require-local-primitives.sh ../wp-primitives
+
+      - name: Run PHPStan
+        run: vendor/bin/phpstan analyse --memory-limit=1G
+
+  phpunit:
+    name: Consumer PHPUnit
+    needs: plan
+    if: needs.plan.outputs.phpunit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each consumer's php-versions x wp-versions minus test-php-exclude, about 30 jobs.
+        include: ${{ fromJSON(needs.plan.outputs.phpunit-matrix) }}
+    env:
+      WP_ENV_PHP_VERSION: ${{ matrix.php }}
+      WP_ENV_CORE: ${{ matrix.wp != '' && format('WordPress/WordPress#{0}', matrix.wp) || '' }}
+    defaults:
+      run:
+        # The consumer's directory name is its plugin or theme slug inside wp-env, as in its own CI.
+        working-directory: ${{ matrix.consumer }}
+    steps:
+      - name: Checkout ${{ matrix.consumer }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ fromJSON(needs.plan.outputs.consumers)[matrix.consumer].repository }}
+          ref: ${{ fromJSON(needs.plan.outputs.consumers)[matrix.consumer].sha }}
+          path: ${{ matrix.consumer }}
+          persist-credentials: false
+
+      - name: Checkout wp-primitives
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: wp-primitives
+          persist-credentials: false
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@accd6127cb78bee3e8082180cb391013d204ef9f # 2.37.0
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: composer
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ matrix.consumer }}/.nvmrc
+          cache: npm
+          cache-dependency-path: ${{ matrix.consumer }}/package-lock.json
+
+      - name: Install Composer dependencies
+        run: composer install --prefer-dist --no-scripts --no-interaction --no-progress
+
+      - name: Use this wp-primitives
+        run: bash ../wp-primitives/.github/scripts/require-local-primitives.sh ../wp-primitives
+
+      - name: Install Node dependencies
+        run: npm ci
+        env:
+          CI: true
+
+      # The consumer's pretest:php script starts its wp-env test environment first.
+      - name: Run PHPUnit
+        run: npm run test:php
+
+  # The one check to mark as required.
+  result:
+    name: Consumer compatibility result
+    needs: [plan, phpstan, phpunit]
+    # always(), not !cancelled(): a cancelled run must fail this check, since a skipped check passes.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check consumer jobs
+        env:
+          PLAN: ${{ needs.plan.result }}
+          PHPSTAN: ${{ needs.phpstan.result }}
+          PHPUNIT: ${{ needs.phpunit.result }}
+          WANT_PHPSTAN: ${{ needs.plan.outputs.phpstan }}
+          WANT_PHPUNIT: ${{ needs.plan.outputs.phpunit }}
+        run: |
+          status=0
+
+          # check <job> <result> <whether the plan asked for it>
+          check() {
+            local expected=skipped
+            if [ "$3" = true ]; then
+              expected=success
+            fi
+            echo "$1: $2 (expected $expected)"
+            if [ "$2" != "$expected" ]; then
+              echo "::error::$1 finished as '$2', expected '$expected'."
+              status=1
+            fi
+          }
+
+          check Plan "$PLAN" true
+          check "Consumer PHPStan" "$PHPSTAN" "$WANT_PHPSTAN"
+          check "Consumer PHPUnit" "$PHPUNIT" "$WANT_PHPUNIT"
+          exit "$status"
