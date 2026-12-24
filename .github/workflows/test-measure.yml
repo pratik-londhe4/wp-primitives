@@ -18,6 +18,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Changed-line coverage: the percentage of a pull request's changed executable lines in inc/
+  # that the PHPUnit run must cover. Report-only for now: the gate runs with --soft-fail, so a
+  # pull request below it gets warnings, not a failed job.
+  COVERAGE_THRESHOLD: 80
+
 jobs:
   lint-php:
     name: Lint PHP
@@ -59,6 +65,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The coverage gate diffs against the pull request's merge base, so the coverage leg
+          # needs full history. Quoted on purpose: an unquoted 0 is falsy and would give 1.
+          fetch-depth: ${{ matrix.coverage && '0' || '1' }}
           persist-credentials: false
 
       - name: Setup Node
@@ -77,3 +86,39 @@ jobs:
 
       - name: Run tests
         run: npm run test:php
+
+      # The rest runs on the coverage leg only. phpunit.xml.dist writes the Clover and HTML reports
+      # to tests/_output/ inside the container, and wp-env maps the plugin directory to the
+      # checkout, so they land in tests/_output/ on the runner with container paths inside.
+      - name: Summarize coverage
+        if: matrix.coverage
+        run: node .github/scripts/coverage-summary.js tests/_output/php-coverage.xml >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install wp-tooling
+        if: matrix.coverage && github.event_name == 'pull_request'
+        env:
+          WP_TOOLING_VERSION: 2.0.0
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/wp-tooling" "@rtcamp/wp-tooling@$WP_TOOLING_VERSION"
+          echo "$RUNNER_TEMP/wp-tooling/node_modules/.bin" >> "$GITHUB_PATH"
+
+      # Diffs the pull request against its base and checks the changed executable lines against the
+      # report: a job summary table with the missed line numbers, and a warning on each file.
+      # Drop --soft-fail to make it blocking.
+      - name: Check changed-line coverage
+        if: matrix.coverage && github.event_name == 'pull_request'
+        run: >-
+          wp-tooling coverage-gate --report tests/_output/php-coverage.xml --format clover
+          --threshold "$COVERAGE_THRESHOLD" --output github --soft-fail
+
+      # Also after a test failure, when the report is wanted most.
+      - name: Upload coverage report
+        if: matrix.coverage && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-php
+          path: |
+            tests/_output/php-coverage.xml
+            tests/_output/html/
+          retention-days: 14
+          if-no-files-found: warn
