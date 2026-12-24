@@ -263,7 +263,7 @@ class Cache {
 	/**
 	 * Generate the value and write the fresh entry, plus a stale copy when `$expiration > 0`.
 	 *
-	 * The lock is released even when `$callback` throws.
+	 * When `$lock_key` is given, the lock is released even if `$callback` throws.
 	 *
 	 * @param string   $key        Fresh cache key.
 	 * @param string   $stale_key  Stale cache key.

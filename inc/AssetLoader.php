@@ -4,8 +4,8 @@
  *
  * Registers scripts, styles, script modules and block manifests. Scripts, styles
  * and modules are named relative to the assets directory, with dependencies and
- * version read from the sibling `*.asset.php`. Block manifest paths are relative
- * to the base directory.
+ * version read from the sibling `*.asset.php` when present. Block manifest paths
+ * are relative to the base directory.
  *
  * @package rtCamp\WPPrimitives
  *

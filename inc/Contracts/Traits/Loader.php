@@ -27,7 +27,8 @@ trait Loader {
 	private ?Container $container = null;
 
 	/**
-	 * Instantiate each class, register its hooks, and cache Shareable instances.
+	 * Instantiate each class once, call register_hooks() on each Registrable that can
+	 * register, and cache Shareable instances.
 	 *
 	 * @param class-string[] $classes Classes to load.
 	 */
