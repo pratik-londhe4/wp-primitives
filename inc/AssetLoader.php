@@ -2,8 +2,10 @@
 /**
  * Asset loader.
  *
- * Registers scripts, styles, script modules and block manifests by name relative
- * to the assets directory, reading dependencies and version from `*.asset.php`.
+ * Registers scripts, styles, script modules and block manifests. Scripts, styles
+ * and modules are named relative to the assets directory, with dependencies and
+ * version read from the sibling `*.asset.php`. Block manifest paths are relative
+ * to the base directory.
  *
  * @package rtCamp\WPPrimitives
  *
