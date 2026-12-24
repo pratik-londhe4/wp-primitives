@@ -14,7 +14,7 @@ How GitHub Copilot code-review instructions and AI-agent guidance are authored, 
    - a **standalone plugin/theme** repo, where the root is the package;
    - an **assembled `wp-content`** repo, where the root is `wp-content` and packages are nested under `plugins/<slug>/` and `themes/<slug>/`.
 3. The framework is a **Composer dependency** of the packages (lands in each package's gitignored `vendor/`), so it is **invisible at review**. Its contract rules must be embedded in the consumers.
-4. The same rules must reach **two audiences**: Copilot **code review** (`.github/`) and **AI coding agents** (Claude Code, Copilot coding agent, Codex, via `AGENTS.md` / `CLAUDE.md`).
+4. The rules must reach Copilot **code review**, which reads `.github/`.
 
 ## The pieces
 
@@ -25,8 +25,6 @@ How GitHub Copilot code-review instructions and AI-agent guidance are authored, 
 | `.github/copilot-instructions.md`                     | each package | Repo-wide overview + review conduct (skeleton-authored).                                                                                                                                                                                                                                                                |
 | `.github/instructions/structure.instructions.md`      | each package | Package layout + wiring (skeleton-authored, carries the package's names).                                                                                                                                                                                                                                               |
 | `.github/instructions/primitives-php.instructions.md` | each package | Generated from the package's vendored framework. Banner-marked; do not hand-edit.                                                                                                                                                                                                                                       |
-| `AGENTS.md`                                           | each package | Tool-agnostic brief for coding agents. Inlines key principles + points to `.github/`.                                                                                                                                                                                                                                   |
-| `CLAUDE.md`                                           | each package | Thin; defers to `AGENTS.md`, holds any Claude-only overrides.                                                                                                                                                                                                                                                           |
 
 ## Data flow
 

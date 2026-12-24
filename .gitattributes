@@ -26,8 +26,6 @@
 
 # Documentation should be marked for GitHub Linguist
 /docs/        linguist-documentation export-ignore
-/AGENTS.md    linguist-documentation export-ignore
-/CLAUDE.md    linguist-documentation export-ignore
 /CHANGELOG.md linguist-documentation export-ignore
 
 # These are intentionally shipped.
