@@ -8,6 +8,62 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Repository files for outside contributors. Bug report and feature request issue forms replace blank issues, and `config.yml` sends security reports to private vulnerability reporting. `.github/CODEOWNERS` requests reviews from the maintainers. `.github/labels.yml` records the label set shared across the rtCamp framework repositories, plus this repository's `Scope:` labels, for maintainers to apply with `gh label create --force`. `.github/release.yml` now groups GitHub's generated release notes by those labels. All of it stays under `.github/`, which the Composer archive already leaves out.
 
+## [3.0.0](https://github.com/pratik-londhe4/wp-primitives/compare/v2.2.0...v3.0.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* package, namespace, text domain, AssetLoader handle prefix and ComponentLoader::get_context() default all move from wp-framework to wp-primitives.
+* **singleton:** restore protected static $instance storage
+* remove XHProf_Profiler (superseded by wp-dev-tools XHProfProfiler) ([#77](https://github.com/pratik-londhe4/wp-primitives/issues/77))
+* **encryptor:** convert Encryptor to an injectable instance class ([#46](https://github.com/pratik-londhe4/wp-primitives/issues/46))
+* **templates:** replace TemplateLoaderTrait with TemplateLoader class ([#43](https://github.com/pratik-londhe4/wp-primitives/issues/43))
+* **assets:** replace AssetLoaderTrait with AssetLoader class ([#34](https://github.com/pratik-londhe4/wp-primitives/issues/34))
+
+### Added
+
+* AbstractFeature + FeatureSelector single-option storage ([#61](https://github.com/pratik-londhe4/wp-primitives/issues/61)) ([e30352c](https://github.com/pratik-londhe4/wp-primitives/commit/e30352cf578fcba49f889f801311b881cc368908))
+* add AbstractAbility and AbstractAbilityRegistrar ([#76](https://github.com/pratik-londhe4/wp-primitives/issues/76)) ([d2382f4](https://github.com/pratik-londhe4/wp-primitives/commit/d2382f40ac2438859d3514dadeacb806fbba808b))
+* add handle() helper to AssetLoader ([#53](https://github.com/pratik-londhe4/wp-primitives/issues/53)) ([fa9a2b8](https://github.com/pratik-londhe4/wp-primitives/commit/fa9a2b8feecc73cd484740c7d5acc8ff3dfb9bf5))
+* **code quality:** type post type and taxonomy options with the stubs' array shapes ([#136](https://github.com/pratik-londhe4/wp-primitives/issues/136)) ([bbf542b](https://github.com/pratik-londhe4/wp-primitives/commit/bbf542b470be84ab7e5b2fcf9ebf5e1e7ef7a6b0))
+* **components:** add ComponentLoader for render-only component packages ([#36](https://github.com/pratik-londhe4/wp-primitives/issues/36)) ([f4c2511](https://github.com/pratik-londhe4/wp-primitives/commit/f4c25118d32f9e3fe7a7b55396dc8465ebc989c1))
+* make Post Type `menu_icon` optional ([#137](https://github.com/pratik-londhe4/wp-primitives/issues/137)) ([9c29ae8](https://github.com/pratik-londhe4/wp-primitives/commit/9c29ae84d2e47b28b89022395fbc6930ba2be3c8))
+* return bool from TemplateLoader::render() ([#153](https://github.com/pratik-londhe4/wp-primitives/issues/153)) ([d8922a1](https://github.com/pratik-londhe4/wp-primitives/commit/d8922a1fb7dd83d392c40aad1d072ed2d9564148))
+* scaffold rtcamp/wp-framework package ([4d65672](https://github.com/pratik-londhe4/wp-primitives/commit/4d65672f8a15e2b4fc373d298a35ca6aec2e4aa3))
+* ship AI code-review instructions + install/sync tooling ([#39](https://github.com/pratik-londhe4/wp-primitives/issues/39)) ([daf0208](https://github.com/pratik-londhe4/wp-primitives/commit/daf0208ab2e1d9835bf5e664e6c5ffb4e12112d2))
+* type post type and taxonomy options with the stubs' array shapes ([bbf542b](https://github.com/pratik-londhe4/wp-primitives/commit/bbf542b470be84ab7e5b2fcf9ebf5e1e7ef7a6b0))
+* **utils:** add Cache service with group namespacing + opt-in SWR ([#37](https://github.com/pratik-londhe4/wp-primitives/issues/37)) ([d89f5fd](https://github.com/pratik-londhe4/wp-primitives/commit/d89f5fdefdd126f9d9b1d3a7ecef7179e65e396f))
+* **utils:** add Timer utility (named, multi-scope timing) ([#60](https://github.com/pratik-londhe4/wp-primitives/issues/60)) ([1784742](https://github.com/pratik-londhe4/wp-primitives/commit/1784742cbbe1664239be34e859fbec17bef31bb8))
+* **utils:** add Transients utility (multi-instance, prefix-namespaced) ([#59](https://github.com/pratik-londhe4/wp-primitives/issues/59)) ([a78a33c](https://github.com/pratik-londhe4/wp-primitives/commit/a78a33c6fef2c7f069bcc4dd3507b653fd61f44d))
+* **utils:** add XHProf_Profiler with dual-backend support ([6efe604](https://github.com/pratik-londhe4/wp-primitives/commit/6efe604419aaec3800279f44ccdd44479384fe27))
+* **utils:** FeatureSelector + settings page ([#48](https://github.com/pratik-londhe4/wp-primitives/issues/48)) ([df0143b](https://github.com/pratik-londhe4/wp-primitives/commit/df0143b825c5d6cafb933dc639597debc74bd90c))
+* **utils:** update XHProf_Profiler to ensure callback execution even without backend ([84b5cfc](https://github.com/pratik-londhe4/wp-primitives/commit/84b5cfc3dc3f32c3fad0ec09d7e6d6e7b97d78fa))
+
+
+### Fixed
+
+* accept any string slug in TemplateLoader ([#155](https://github.com/pratik-londhe4/wp-primitives/issues/155)) ([92b1d7e](https://github.com/pratik-londhe4/wp-primitives/commit/92b1d7e2ea14acabd830210ab57e7dcd5f99d024))
+* **loaders:** guard output buffer, cache reset, and asset paths ([#54](https://github.com/pratik-londhe4/wp-primitives/issues/54)) ([5853c27](https://github.com/pratik-londhe4/wp-primitives/commit/5853c27e3edb5fe5f0e755a8fc8987156372d224))
+* read feature names and descriptions when the registry is read ([#102](https://github.com/pratik-londhe4/wp-primitives/issues/102)) ([a4d6dd1](https://github.com/pratik-londhe4/wp-primitives/commit/a4d6dd1ccd2854ef317b4bc4a4353850051a7c86))
+* remediate PHPStan level 8 issues ([#117](https://github.com/pratik-londhe4/wp-primitives/issues/117)) ([d70ca3a](https://github.com/pratik-londhe4/wp-primitives/commit/d70ca3a14d7b81cec0299287b6c85d1194f48430))
+* return non-empty-string from AssetLoader::handle() ([#149](https://github.com/pratik-londhe4/wp-primitives/issues/149)) ([fd22b3c](https://github.com/pratik-londhe4/wp-primitives/commit/fd22b3c63cdc7eaba9dd2055f3dd54a3d5a5c4b7))
+* **singleton:** restore protected static $instance storage ([874ceaf](https://github.com/pratik-londhe4/wp-primitives/commit/874ceafcf806a16e88d1eb0a70200c8202f7f8b1))
+* wp-framework audit findings (7) — loader/asset/settings/REST/component hooks ([#69](https://github.com/pratik-londhe4/wp-primitives/issues/69)) ([52e2aea](https://github.com/pratik-londhe4/wp-primitives/commit/52e2aeaec1012177cffc89da46a2ebf80ed263bb))
+* wp-framework audit findings (singleton, encryptor key, feature-flag save) + tests ([#68](https://github.com/pratik-londhe4/wp-primitives/issues/68)) ([37d980b](https://github.com/pratik-londhe4/wp-primitives/commit/37d980b7cab3744107bd38442234ec9694f2e04a))
+
+
+### Miscellaneous
+
+* rename rtcamp/wp-framework to rtcamp/wp-primitives ([#98](https://github.com/pratik-londhe4/wp-primitives/issues/98)) ([931ba9f](https://github.com/pratik-londhe4/wp-primitives/commit/931ba9f4e714b203042eb8f57564397cbf90138f))
+
+
+### Code Refactoring
+
+* **assets:** replace AssetLoaderTrait with AssetLoader class ([#34](https://github.com/pratik-londhe4/wp-primitives/issues/34)) ([b947582](https://github.com/pratik-londhe4/wp-primitives/commit/b9475822e56b22ea59031357820a8092b8f2d910))
+* **encryptor:** convert Encryptor to an injectable instance class ([#46](https://github.com/pratik-londhe4/wp-primitives/issues/46)) ([8058434](https://github.com/pratik-londhe4/wp-primitives/commit/8058434ac0fd72c3994c4ac53bfe67a8dd069513))
+* remove XHProf_Profiler (superseded by wp-dev-tools XHProfProfiler) ([#77](https://github.com/pratik-londhe4/wp-primitives/issues/77)) ([2f6e50a](https://github.com/pratik-londhe4/wp-primitives/commit/2f6e50aa90c94da12ee151fad14ba37598844e87))
+* **templates:** replace TemplateLoaderTrait with TemplateLoader class ([#43](https://github.com/pratik-londhe4/wp-primitives/issues/43)) ([99a4e77](https://github.com/pratik-londhe4/wp-primitives/commit/99a4e774d9320bb290ec0d563386f485d88e076d))
+
 ## [2.2.0](https://github.com/rtCamp/wp-primitives/compare/v2.1.0...v2.2.0) (2026-12-22)
 
 
