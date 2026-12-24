@@ -2,12 +2,8 @@
 /**
  * Asset loader.
  *
- * Registers WordPress scripts, styles, script modules and block manifests.
- * Consumers extend it or hold an instance.
- *
- * Assets are registered by name relative to the assets directory passed to the
- * constructor. The source URL is built from the base URL, and the dependencies
- * and version are read from the sibling `*.asset.php` manifest.
+ * Registers scripts, styles, script modules and block manifests by name relative
+ * to the assets directory, reading dependencies and version from `*.asset.php`.
  *
  * @package rtCamp\WPPrimitives
  *
@@ -115,11 +111,8 @@ class AssetLoader {
 	/**
 	 * Whether a filename/extension pair is safe to interpolate into a path.
 	 *
-	 * The extension is joined after a literal dot, so a leading-dot extension
-	 * forms `..` from two values that pass the `..` check on their own.
-	 *
-	 * For example, `has_asset( '/', './outside' )` would build `<base>//../outside`.
-	 * Path separators are rejected in the extension.
+	 * The extension is joined after a literal dot, so a leading-dot extension can
+	 * form `..`: `has_asset( '/', './outside' )` would build `<base>//../outside`.
 	 *
 	 * @param string $filename  Asset path relative to the assets directory, excluding the extension.
 	 * @param string $extension Asset file extension (e.g. 'js', 'css').
@@ -329,7 +322,6 @@ class AssetLoader {
 		$manifest_file = sprintf( '%s/%s.asset.php', $base, $filename );
 		$asset_file    = sprintf( '%s/%s.%s', $base, $filename, $extension );
 
-		// Without an asset file, there's nothing to register.
 		if ( ! file_exists( $asset_file ) ) {
 			_doing_it_wrong(
 				static::class,
